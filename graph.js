@@ -1,0 +1,461 @@
+// Insight Tree — animated graph renderer
+// Radial tree layout (branches never cross), slow eased motion, draggable subtrees,
+// selectable nodes and branches, full-length labels. Canvas 2D on top of a WebGL backdrop.
+
+const TAU = Math.PI * 2;
+const PALETTE = {
+  person: { fill: '#1f5d82', ink: '#1f5d82' },
+  place: { fill: '#4a8b3c', ink: '#3f7a33' },
+  other: { fill: '#ef8a1e', ink: '#d0730f' },
+  more: { fill: '#9a9a9a', ink: '#4a4a4a' },
+  missing: { fill: '#c9c9c9', ink: '#a02b3a' },
+  trunk: '#1c1c1c',
+  accent: '#a02b3a',
+};
+const FONT = '"Poppins","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif';
+const LABEL_FONT = '700 12.5px "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif';
+const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+export function createGraph(canvas, opts) {
+  const ctx = canvas.getContext('2d');
+  const disp = new Map();        // key -> {x,y,tx,ty,born,from:{x,y},alpha}
+  let T = null;
+  let sel = null, selEdge = null, hover = null;
+  let cam = { x: 0, y: 0, z: 1 }, camT = { x: 0, y: 0, z: 1 };
+  let W = 0, H = 0, dpr = 1, running = true, last = performance.now();
+  let crossLinks = [];
+  const stars = Array.from({ length: 34 }, () => ({ x: Math.random(), y: Math.random(), r: Math.random() * 1.6 + 0.6, p: Math.random() * TAU, d: Math.random() }));
+  const measure = document.createElement('canvas').getContext('2d');
+  measure.font = LABEL_FONT;
+  const labelW = s => measure.measureText(String(s).toUpperCase()).width * 1.08;
+
+  function resize() {
+    const r = canvas.getBoundingClientRect();
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = Math.max(r.width, 10); H = Math.max(r.height, 10);
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  }
+  new ResizeObserver(() => { resize(); }).observe(canvas);
+  resize();
+
+  // ---------- tree helpers
+  const kids = () => {
+    const m = new Map();
+    for (const k in T.nodes) { const p = T.nodes[k].par; if (p && T.nodes[p]) { if (!m.has(p)) m.set(p, []); m.get(p).push(k); } }
+    return m;
+  };
+  const radiusOf = k => k === T.root ? 30 : k.startsWith('M|') ? 15 : 20;
+
+  // ---------- radial layout: every node owns an angular wedge, so branches can't cross
+  function layout() {
+    const K = kids();
+    const lw = new Map(), weight = new Map(), depth = new Map();
+    const own = k => Math.max(92, labelW(opts.label(k)) + 34);
+    const walk = (k, d) => {
+      depth.set(k, d);
+      const ch = K.get(k) || [];
+      let w = 0;
+      for (const c of ch) w += walk(c, d + 1);
+      lw.set(k, own(k));
+      const ww = Math.max(w, ch.length ? 0 : own(k));
+      weight.set(k, ww);
+      return ww;
+    };
+    walk(T.root, 0);
+    const ang = new Map([[T.root, [-Math.PI / 2, -Math.PI / 2 + TAU]]]);
+    const order = [T.root];
+    for (let i = 0; i < order.length; i++) {
+      const k = order[i], [a0, a1] = ang.get(k), ch = K.get(k) || [];
+      const tot = ch.reduce((s, c) => s + weight.get(c), 0) || 1;
+      let a = a0;
+      for (const c of ch) { const span = (a1 - a0) * weight.get(c) / tot; ang.set(c, [a, a + span]); a += span; order.push(c); }
+    }
+    // ring radii: wide enough that each node's label fits inside its wedge
+    const maxD = Math.max(...depth.values());
+    const R = [0];
+    for (let d = 1; d <= maxD; d++) {
+      let need = R[d - 1] + (d === 1 ? 190 : 165);
+      for (const [k, dd] of depth) if (dd === d) { const [a0, a1] = ang.get(k); need = Math.max(need, lw.get(k) / Math.max(a1 - a0, 0.0001)); }
+      R.push(Math.min(need, 60000));
+    }
+    const pos = new Map();
+    for (const k of order) {
+      const d = depth.get(k), [a0, a1] = ang.get(k), m = (a0 + a1) / 2;
+      pos.set(k, d === 0 ? { x: 0, y: 0 } : { x: R[d] * Math.cos(m), y: R[d] * Math.sin(m) });
+    }
+    // add the user's drag offsets, inherited by everything downstream
+    const offTot = k => { let x = 0, y = 0, c = k; while (c) { const n = T.nodes[c]; if (n?.off) { x += n.off.x; y += n.off.y; } c = n?.par; } return { x, y }; };
+    for (const k of order) { const p = pos.get(k), o = offTot(k); p.x += o.x; p.y += o.y; }
+    return pos;
+  }
+
+  function relayout(born = [], instant = false) {
+    if (!T) return;
+    const pos = layout();
+    const now = performance.now();
+    for (const k of [...disp.keys()]) if (!T.nodes[k]) disp.delete(k);
+    let i = 0;
+    for (const [k, p] of pos) {
+      let d = disp.get(k);
+      if (!d) {
+        const par = T.nodes[k].par && disp.get(T.nodes[k].par);
+        const start = par && !instant ? { x: par.x, y: par.y } : { x: p.x, y: p.y };
+        d = { x: start.x, y: start.y, from: { ...start }, tx: p.x, ty: p.y, born: instant ? now - 5000 : now + (born.includes(k) ? (i++) * 95 : 0), t0: now };
+        disp.set(k, d);
+      } else {
+        d.from = { x: d.x, y: d.y }; d.t0 = now; d.tx = p.x; d.ty = p.y;
+      }
+      if (instant) { d.x = p.x; d.y = p.y; d.from = { ...p }; }
+    }
+  }
+
+  // ---------- camera
+  // the part of the canvas not covered by the legend / status overlays
+  function visibleRect() {
+    const b = opts.bottomInset?.() || 0, l = opts.leftInset?.() || 0;
+    const w = W - l, h = H - b;
+    return { w, h, cx: l + w / 2, cy: h / 2 };
+  }
+  function focus(key, instant = false) {
+    const c = disp.get(key) || disp.get(T.root);
+    if (!c) return;
+    const v = visibleRect();
+    let hw = 160, hh = 140;
+    for (const [k, d] of disp) {
+      const lw = labelW(opts.label(k)) / 2 + 20;
+      hw = Math.max(hw, Math.abs(d.tx - c.tx) + lw + 30);
+      hh = Math.max(hh, d.ty > c.ty ? d.ty - c.ty + radiusOf(k) + 48 : c.ty - d.ty + radiusOf(k) + 26);
+    }
+    const z = clamp(Math.min(v.w / (2 * hw), v.h / (2 * hh)), 0.04, 1.35);
+    camT = { x: c.tx - (v.cx - W / 2) / z, y: c.ty - (v.cy - H / 2) / z, z };
+    if (instant) cam = { ...camT };
+  }
+  function fitAll() {
+    const v = visibleRect();
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const [k, d] of disp) { const lw = labelW(opts.label(k)) / 2 + 20; x0 = Math.min(x0, d.tx - lw); x1 = Math.max(x1, d.tx + lw); y0 = Math.min(y0, d.ty - 40); y1 = Math.max(y1, d.ty + 50); }
+    const z = clamp(Math.min(v.w / (x1 - x0 + 80), v.h / (y1 - y0 + 80)), 0.04, 1.35);
+    camT = { x: (x0 + x1) / 2 - (v.cx - W / 2) / z, y: (y0 + y1) / 2 - (v.cy - H / 2) / z, z };
+  }
+  const toScreen = (x, y) => [(x - cam.x) * cam.z + W / 2, (y - cam.y) * cam.z + H / 2];
+  const toWorld = (sx, sy) => [(sx - W / 2) / cam.z + cam.x, (sy - H / 2) / cam.z + cam.y];
+
+  // ---------- drawing
+  function nodeState(k, now) {
+    const d = disp.get(k);
+    const age = (now - d.born) / 1500;
+    const grow = ease(clamp(age, 0, 1));
+    const mv = ease(clamp((now - Math.max(d.t0, d.born)) / 1400, 0, 1));
+    d.x = d.from.x + (d.tx - d.from.x) * mv;
+    d.y = d.from.y + (d.ty - d.from.y) * mv;
+    return grow;
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (!running) { requestAnimationFrame(frame); return; }
+    const k = 1 - Math.exp(-dt / 0.38);
+    cam.x += (camT.x - cam.x) * k; cam.y += (camT.y - cam.y) * k; cam.z += (camT.z - cam.z) * k;
+    requestAnimationFrame(frame);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    try { drawStars(now); if (T) drawTree(now); } catch (e) { console.warn(e); ctx.restore?.(); }
+  }
+
+  function drawStars() {}
+
+  function colorOf(k) {
+    const f = opts.flags(k);
+    if (f.more) return PALETTE.more;
+    if (f.missing) return PALETTE.missing;
+    return PALETTE[opts.type(k)] || PALETTE.other;
+  }
+
+  // leaves sway gently; the selected one grows a little
+  function sway(k, now) {
+    const d = disp.get(k);
+    const seed = d.seed ?? (d.seed = Math.random() * TAU);
+    const target = k === sel ? 1.18 : k === hover ? 1.08 : 1;
+    d.s = d.s == null ? target : d.s + (target - d.s) * 0.08;
+    return { rot: 0, scale: d.s * (1 + Math.sin(now / 2400 + seed) * 0.015) };
+  }
+  const lifted = new Map();
+  const pt = k => lifted.get(k) || (() => { const d = disp.get(k); const [x, y] = toScreen(d.x, d.y); return [x, y]; })();
+  const depthOf = k => { let n = 0, c = T.nodes[k]?.par; while (c) { n++; c = T.nodes[c]?.par; } return n; };
+
+  function drawTree(now) {
+    const grow = new Map();
+    for (const k of disp.keys()) grow.set(k, nodeState(k, now));
+    const z = cam.z;
+    lifted.clear();
+    for (const [k, d] of disp) { const [x, y] = toScreen(d.x, d.y); lifted.set(k, [x, y]); }
+    // branches: solid charcoal limbs that taper from trunk to twig
+    ctx.save();
+    for (const [c] of disp) {
+      const p = T.nodes[c].par; if (!p || !disp.get(p)) continue;
+      const g = grow.get(c); if (g <= 0) continue;
+      const [x1, y1] = pt(p), [x2f, y2f] = pt(c);
+      const x2 = x1 + (x2f - x1) * g, y2 = y1 + (y2f - y1) * g;
+      const isSel = selEdge && ((selEdge[0] === p && selEdge[1] === c) || (selEdge[0] === c && selEdge[1] === p));
+      const dp = depthOf(p);
+      const w1 = Math.max(1.6, (10 / (1 + dp * 0.9)) * clamp(z, 0.35, 1.2));
+      const w2 = Math.max(1, w1 * 0.38);
+      const ang = Math.atan2(y2 - y1, x2 - x1), nx = -Math.sin(ang), ny = Math.cos(ang);
+      // a slight organic bend
+      const bend = ((c.length * 13) % 7 - 3) * 2.2 * clamp(z, 0.4, 1);
+      const mx = (x1 + x2) / 2 + nx * bend, my = (y1 + y2) / 2 + ny * bend;
+      ctx.fillStyle = isSel ? PALETTE.accent : PALETTE.trunk;
+      ctx.beginPath();
+      ctx.moveTo(x1 + nx * w1 / 2, y1 + ny * w1 / 2);
+      ctx.quadraticCurveTo(mx + nx * (w1 + w2) / 4, my + ny * (w1 + w2) / 4, x2 + nx * w2 / 2, y2 + ny * w2 / 2);
+      ctx.lineTo(x2 - nx * w2 / 2, y2 - ny * w2 / 2);
+      ctx.quadraticCurveTo(mx - nx * (w1 + w2) / 4, my - ny * (w1 + w2) / 4, x1 - nx * w1 / 2, y1 - ny * w1 / 2);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+    // cross-links: thin dashed leader lines with an arrowhead, like an infographic callout
+    ctx.save();
+    for (const [a, b] of crossLinks) {
+      if (!disp.get(a) || !disp.get(b)) continue;
+      const [x1, y1] = pt(a), [x2, y2] = pt(b);
+      const col = colorOf(a).fill;
+      const ang = Math.atan2(y2 - y1, x2 - x1);
+      const rr = radiusOf(b) * z + 6;
+      const ex = x2 - Math.cos(ang) * rr, ey = y2 - Math.sin(ang) * rr;
+      ctx.setLineDash([3, 4]); ctx.strokeStyle = col; ctx.globalAlpha = 0.8; ctx.lineWidth = 1.3;
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(ex, ey); ctx.stroke();
+      ctx.setLineDash([]); ctx.fillStyle = col;
+      ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex - Math.cos(ang - 0.45) * 7, ey - Math.sin(ang - 0.45) * 7); ctx.lineTo(ex - Math.cos(ang + 0.45) * 7, ey - Math.sin(ang + 0.45) * 7); ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+    const order = [...disp.keys()].sort((a, b) => (a === sel) - (b === sel));
+    for (const k of order) drawNode(k, grow.get(k), now);
+    for (const k of order) drawLabel(k, grow.get(k));
+  }
+
+  // a flat leaf with a white midrib and side veins, pointing away from its parent
+  function leafPath(x, y, L, Wd, ang) {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
+    ctx.beginPath();
+    ctx.moveTo(-L, 0);
+    ctx.bezierCurveTo(-L * 0.35, -Wd * 1.25, L * 0.45, -Wd * 1.05, L, 0);
+    ctx.bezierCurveTo(L * 0.45, Wd * 1.05, -L * 0.35, Wd * 1.25, -L, 0);
+    ctx.closePath();
+    ctx.restore();
+  }
+  function veins(x, y, L, Wd, ang, lw) {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
+    ctx.strokeStyle = 'rgba(255,255,255,0.92)'; ctx.lineCap = 'round';
+    ctx.lineWidth = lw * 1.25;
+    ctx.beginPath(); ctx.moveTo(-L * 0.9, 0); ctx.quadraticCurveTo(0, -Wd * 0.08, L * 0.72, 0); ctx.stroke();
+    ctx.lineWidth = lw * 0.9;
+    for (const t of [-0.45, -0.1, 0.25]) {
+      const bx = L * t;
+      ctx.beginPath(); ctx.moveTo(bx, 0); ctx.lineTo(bx + L * 0.28, -Wd * 0.58); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(bx, 0); ctx.lineTo(bx + L * 0.28, Wd * 0.58); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawNode(k, g, now) {
+    if (g <= 0) return;
+    const f = opts.flags(k), col = colorOf(k);
+    const [x, y] = pt(k);
+    const { rot, scale } = sway(k, now);
+    const r = Math.max(0.5, radiusOf(k) * cam.z * (0.25 + 0.75 * g) * scale);
+    if (x < -r * 4 || y < -r * 4 || x > W + r * 4 || y > H + r * 4) return;
+    const L = r; // ring radius
+    ctx.save();
+    ctx.globalAlpha = g;
+    if (f.more) {
+      ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#b8b8b8'; ctx.lineWidth = 1.4;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = '#3a3a3a'; ctx.font = `700 ${Math.max(9, 12 * cam.z)}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('+' + f.more, x, y + 0.5);
+    } else {
+      // an empty circle in the entry's color (filled with the page color so branches stop at the rim)
+      const lw = Math.max(2, (k === T.root ? 5 : 3.4) * clamp(cam.z, 0.5, 1.2));
+      ctx.fillStyle = '#f2f2f2';
+      ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+      ctx.strokeStyle = col.fill; ctx.lineWidth = lw;
+      ctx.beginPath(); ctx.arc(x, y, Math.max(0.1, r - lw / 2), 0, TAU); ctx.stroke();
+    }
+    if ((f.group || f.missing) && !f.more) {
+      ctx.setLineDash([Math.max(2.5, 4 * cam.z), Math.max(2.5, 3 * cam.z)]);
+      ctx.lineDashOffset = -now / 180;
+      ctx.strokeStyle = f.missing ? PALETTE.accent : '#3a3a3a'; ctx.lineWidth = Math.max(1.2, 1.5 * cam.z);
+      ctx.beginPath(); ctx.arc(x, y, L + 4 * cam.z, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (k === sel || (selEdge && selEdge.includes(k))) {
+      const pr = r + 6 * Math.max(cam.z, 0.6);
+      ctx.strokeStyle = PALETTE.accent; ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(x, y, pr, 0, TAU); ctx.stroke();
+    }
+    if (f.avail && g >= 1) {
+      const bx = x + L * 0.75, by = y - L * 0.75, bs = Math.max(8.5, 10.5 * Math.min(cam.z, 1.1));
+      const txt = '+' + f.avail;
+      ctx.font = `700 ${bs}px ${FONT}`;
+      const tw = ctx.measureText(txt).width + bs * 0.95;
+      ctx.fillStyle = col.fill; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5;
+      roundRect(bx - tw / 2, by - bs * 0.8, tw, bs * 1.6, bs * 0.8); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(txt, bx, by + 0.5);
+    }
+    ctx.restore();
+  }
+
+  function drawLabel(k, g) {
+    if (g <= 0.15 || k.startsWith('M|')) return;
+    const [x, y] = pt(k);
+    const important = k === sel || k === T.root || (selEdge && selEdge.includes(k)) || k === hover;
+    if (cam.z < 0.3 && !important) return;
+    const size = Math.max(clamp(12 * cam.z, 0, 14) * (k === T.root ? 1.15 : 1), important ? 11 : 8.5);
+    const r = radiusOf(k) * cam.z;
+    const text = opts.label(k).toUpperCase();
+    const col = colorOf(k);
+    ctx.save();
+    ctx.globalAlpha = clamp((g - 0.15) / 0.6, 0, 1);
+    ctx.font = `700 ${size}px ${FONT}`;
+    if ('letterSpacing' in ctx) ctx.letterSpacing = `${(size * 0.06).toFixed(1)}px`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    const ly = y + r + 6;
+    ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(242,242,242,0.95)'; ctx.lineWidth = 5;
+    ctx.strokeText(text, x, ly);
+    ctx.fillStyle = k === sel ? PALETTE.accent : col.ink;
+    ctx.fillText(text, x, ly);
+    ctx.restore();
+  }
+  function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+
+  // ---------- hit testing
+  function nodeAt(sx, sy) {
+    let best = null, bd = Infinity;
+    for (const [k] of disp) {
+      const [x, y] = pt(k);
+      const r = Math.max(radiusOf(k) * cam.z, 12) + 6;
+      const dd = Math.hypot(sx - x, sy - y);
+      if (dd < r && dd < bd) { best = k; bd = dd; }
+      // labels are tappable too
+      const ly = y + radiusOf(k) * cam.z + 6, lw = labelW(opts.label(k)) * clamp(cam.z, 0.6, 1.15) / 2 + 8;
+      if (sx > x - lw && sx < x + lw && sy > ly - 4 && sy < ly + 20 && bd > 1e5) { best = k; bd = 1e5; }
+    }
+    return best;
+  }
+  function edgeAt(sx, sy) {
+    let best = null, bd = 9;
+    for (const [c, d] of disp) {
+      const p = T.nodes[c].par; if (!p || !disp.get(p)) continue;
+      const [x1, y1] = pt(p), [x2, y2] = pt(c);
+      const vx = x2 - x1, vy = y2 - y1, L = vx * vx + vy * vy || 1;
+      const t = clamp(((sx - x1) * vx + (sy - y1) * vy) / L, 0.08, 0.92);
+      const dd = Math.hypot(sx - (x1 + vx * t), sy - (y1 + vy * t));
+      if (dd < bd) { bd = dd; best = [p, c]; }
+    }
+    return best;
+  }
+
+  // ---------- pointer interaction: tap, double tap, drag node (+ downstream), pan, pinch, wheel
+  const ptrs = new Map();
+  let g = null, lastTap = { k: null, t: 0 };
+  canvas.addEventListener('pointerdown', ev => {
+    canvas.setPointerCapture(ev.pointerId);
+    ptrs.set(ev.pointerId, { x: ev.offsetX, y: ev.offsetY });
+    if (ptrs.size === 1) {
+      const k = nodeAt(ev.offsetX, ev.offsetY);
+      g = { sx: ev.offsetX, sy: ev.offsetY, lx: ev.offsetX, ly: ev.offsetY, node: k, moved: false };
+    } else {
+      const [a, b] = [...ptrs.values()];
+      g = { pinch: true, d: Math.hypot(a.x - b.x, a.y - b.y), z: camT.z, mid: [(a.x + b.x) / 2, (a.y + b.y) / 2], cam: { ...camT } };
+    }
+  });
+  canvas.addEventListener('pointermove', ev => {
+    if (!ptrs.has(ev.pointerId)) {
+      const k = nodeAt(ev.offsetX, ev.offsetY);
+      const e = k ? null : edgeAt(ev.offsetX, ev.offsetY);
+      hover = k; canvas.style.cursor = k ? 'pointer' : e ? 'pointer' : 'grab';
+      return;
+    }
+    ptrs.set(ev.pointerId, { x: ev.offsetX, y: ev.offsetY });
+    if (!g) return;
+    if (g.pinch && ptrs.size >= 2) {
+      const [a, b] = [...ptrs.values()];
+      const z = clamp(g.z * Math.hypot(a.x - b.x, a.y - b.y) / g.d, 0.03, 3);
+      const [mx, my] = g.mid;
+      const wx = (mx - W / 2) / g.cam.z + g.cam.x, wy = (my - H / 2) / g.cam.z + g.cam.y;
+      camT = { x: wx - (mx - W / 2) / z, y: wy - (my - H / 2) / z, z }; cam = { ...camT };
+      return;
+    }
+    const dx = ev.offsetX - g.lx, dy = ev.offsetY - g.ly;
+    if (!g.moved && Math.hypot(ev.offsetX - g.sx, ev.offsetY - g.sy) > 6) g.moved = true;
+    if (!g.moved) return;
+    g.lx = ev.offsetX; g.ly = ev.offsetY;
+    if (g.node && !g.node.startsWith('M|')) {
+      // drag this node and everything downstream of it
+      const n = T.nodes[g.node];
+      n.off = n.off || { x: 0, y: 0 };
+      const wx = dx / cam.z, wy = dy / cam.z;
+      n.off.x += wx; n.off.y += wy;
+      const K = kids(); const stack = [g.node];
+      while (stack.length) { const c = stack.pop(); const d = disp.get(c); if (d) { d.x += wx; d.y += wy; d.tx += wx; d.ty += wy; d.from = { x: d.x, y: d.y }; d.t0 = 0; } for (const cc of K.get(c) || []) stack.push(cc); }
+      canvas.style.cursor = 'grabbing';
+    } else {
+      cam.x -= dx / cam.z; cam.y -= dy / cam.z; camT.x = cam.x; camT.y = cam.y;
+      canvas.style.cursor = 'grabbing';
+    }
+  });
+  const up = ev => {
+    ptrs.delete(ev.pointerId);
+    if (g && !g.pinch && ev.type === 'pointerup') {
+      if (!g.moved) {
+        if (g.node) {
+          const now = performance.now();
+          if (lastTap.k === g.node && now - lastTap.t < 320) { opts.onDoubleTap?.(g.node); lastTap = { k: null, t: 0 }; }
+          else { lastTap = { k: g.node, t: now }; opts.onTapNode?.(g.node); }
+        } else {
+          const e = edgeAt(ev.offsetX, ev.offsetY);
+          if (e) opts.onTapEdge?.(e[0], e[1]);
+        }
+      } else if (g.node) opts.onDragEnd?.(g.node);
+    }
+    canvas.style.cursor = 'grab';
+    if (ptrs.size === 0) g = null; else if (g?.pinch) g = null;
+  };
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+  canvas.addEventListener('pointerleave', () => { hover = null; });
+  canvas.addEventListener('wheel', ev => {
+    ev.preventDefault();
+    const z = clamp(camT.z * Math.exp(-ev.deltaY * 0.0012), 0.03, 3);
+    const [wx, wy] = toWorld(ev.offsetX, ev.offsetY);
+    camT = { x: wx - (ev.offsetX - W / 2) / z, y: wy - (ev.offsetY - H / 2) / z, z };
+  }, { passive: false });
+
+  requestAnimationFrame(frame);
+
+  return {
+    setTree(t) { T = t; disp.clear(); sel = null; selEdge = null; crossLinks = []; },
+    relayout,
+    select(k, links = []) { sel = k; selEdge = null; crossLinks = links; },
+    selectEdge(a, b) { selEdge = [a, b]; sel = null; crossLinks = []; },
+    focus, fitAll,
+    focusEdge(a, b) {
+      const A = disp.get(a), B = disp.get(b); if (!A || !B) return;
+      focus(a); const v = visibleRect(); camT.x = (A.tx + B.tx) / 2 - (v.cx - W / 2) / camT.z; camT.y = (A.ty + B.ty) / 2 - (v.cy - H / 2) / camT.z;
+    },
+    zoomBy(f) { camT = { ...camT, z: clamp(camT.z * f, 0.03, 3) }; },
+    resetOffsets(k) { const K = kids(); const st = [k]; while (st.length) { const c = st.pop(); if (T.nodes[c]) delete T.nodes[c].off; for (const cc of K.get(c) || []) st.push(cc); } relayout(); },
+    setRunning(v) { running = v; },
+    screenPos(k) { if (!disp.get(k)) return null; const r = canvas.getBoundingClientRect(); const [x, y] = pt(k); return { x: x + r.left, y: y + r.top }; },
+    edgeMid(a, b) { if (!disp.get(a) || !disp.get(b)) return null; const r = canvas.getBoundingClientRect(); const [x1, y1] = pt(a), [x2, y2] = pt(b); return { x: (x1 + x2) / 2 + r.left, y: (y1 + y2) / 2 + r.top }; },
+    rename(o, n) { if (disp.has(o)) { disp.set(n, disp.get(o)); disp.delete(o); } if (sel === o) sel = n; },
+    snapCamera(k) { focus(k, true); },
+  };
+}
+
+// ---------- animated WebGL backdrop: a softly lit room with a back wall and a tiled floor
+export function startBackdrop(canvas) {
+  // flat, light infographic background
+  canvas.classList.add('flat');
+  return { pause() {}, resume() {}, parallax() {} };
+}

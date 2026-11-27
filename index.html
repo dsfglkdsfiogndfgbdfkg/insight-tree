@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Insight Research Tree</title>
+<meta name="description" content="A visual research tree for people and places in Insight on the Scriptures.">
+<meta name="theme-color" content="#f2f2f2">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Research Tree">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<canvas id="backdrop" aria-hidden="true"></canvas>
+<div id="app">
+  <header class="bar glass">
+    <button id="btnBack" class="icon-btn" aria-label="Back" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <h1 id="title">Insight Research Tree</h1>
+    <div class="bar-right">
+      <button id="btnSave" class="icon-btn" aria-label="Save tree" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z"/></svg>
+      </button>
+      <button id="btnPanel" class="icon-btn" aria-label="Show Insight panel" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5C6.5 4 9.5 4 12 6c2.5-2 5.5-2 8-.5V19c-2.5-1.5-5.5-1.5-8 .5-2.5-2-5.5-2-8-.5z M12 6v13.5"/></svg>
+      </button>
+      <button id="btnSettings" class="icon-btn" aria-label="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Home -->
+  <section id="vHome" class="view">
+    <div class="home-center">
+      <button id="btnNew" class="plus" aria-label="New search">
+        <span class="plus-ring" aria-hidden="true"></span>
+        <span class="plus-core"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span>
+      </button>
+      <p class="muted">New search</p>
+    </div>
+    <div class="home-list">
+      <h2 class="label">Saved trees</h2>
+      <div id="savedList"></div>
+    </div>
+  </section>
+
+  <!-- Search -->
+  <section id="vSearch" class="view" hidden>
+    <div class="pad">
+      <form id="searchForm" class="row" autocomplete="off">
+        <input id="q" type="search" placeholder="Ruth" aria-label="Person or place" enterkeyhint="search">
+        <button type="submit" class="btn">Search</button>
+      </form>
+      <p id="searchErr" class="err" aria-live="polite"></p>
+      <div id="suggest" class="list"></div>
+      <div id="pick"></div>
+    </div>
+  </section>
+
+  <!-- Tree -->
+  <section id="vTree" class="view tree-view" hidden>
+    <div class="tree-main">
+      <canvas id="graphCanvas" role="img" aria-label="Research tree. Tap a circle to read about it, tap a branch to see how two entries are connected, drag a circle to move it with its branches."></canvas>
+      <div class="zoom-ctrls glass">
+        <button id="zIn" class="icon-btn small" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></svg></button>
+        <button id="zOut" class="icon-btn small" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
+        <button id="zFit" class="icon-btn small" aria-label="Show whole tree"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+        <button id="btnLegend" class="icon-btn small" aria-label="Legend"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg></button>
+      </div>
+      <div id="legend" class="legend glass open" aria-label="Legend">
+        <div class="lg-title">Legend</div>
+        <div class="lg-row"><span class="lg-orb person"></span>Person</div>
+        <div class="lg-row"><span class="lg-orb place"></span>Place</div>
+        <div class="lg-row"><span class="lg-orb other"></span>Topic or other entry</div>
+        <div class="lg-row"><span class="lg-orb person dashed"></span>Shared name: tap to choose which</div>
+        <div class="lg-row"><span class="lg-badge">+12</span>Connections not branched out yet</div>
+        <div class="lg-row"><span class="lg-orb more">+8</span>More connections: tap to add</div>
+        <div class="lg-row"><span class="lg-line solid"></span>Branch: tap to see how they connect</div>
+        <div class="lg-row"><span class="lg-line dotted"></span>Also mentioned with the selected entry</div>
+        <div class="lg-row"><span class="lg-orb missing dashed"></span>Not found in the loaded printing</div>
+        <div class="lg-row"><span class="lg-orb sel"></span>Selected (red ring)</div>
+        <div class="lg-tip">Drag a circle to move it. Its branches move with it.<br>Double-click a circle to branch out.</div>
+      </div>
+      <div id="status" class="status glass" aria-live="polite"></div>
+    </div>
+    <aside id="panel" class="panel glass" aria-label="Insight on the Scriptures">
+      <div class="panel-head">
+        <span class="panel-title">Insight on the Scriptures</span>
+        <button id="btnPanelClose" class="icon-btn small" aria-label="Close panel"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div id="panelBody" class="panel-body"></div>
+    </aside>
+  </section>
+
+  <!-- Settings -->
+  <section id="vSettings" class="view" hidden>
+    <div class="pad narrow">
+      <h2 class="label">Source</h2>
+      <div id="sourceInfo" class="card"></div>
+      <label class="btn primary file-btn">
+        Load Insight PDFs
+        <input id="filePdf" type="file" accept="application/pdf,.pdf" multiple hidden>
+      </label>
+      <p class="hint">Choose one or both volumes (it-1 and it-2). Loading a newer printing replaces the old one. Your saved trees are kept.</p>
+      <div id="importProgress"></div>
+
+      <h2 class="label">Saved trees</h2>
+      <div class="row wrap">
+        <button id="btnExport" class="btn">Export trees</button>
+        <label class="btn file-btn">Import trees<input id="fileTrees" type="file" accept=".itree,.json" hidden></label>
+      </div>
+      <p class="hint">Exports are saved as an Insight Tree file (.itree). Import one to bring trees onto this or another device.</p>
+
+      <h2 class="label">About</h2>
+      <p class="hint">Insight Research Tree reads your own copy of <em>Insight on the Scriptures</em> and keeps everything on this device. No text is uploaded anywhere.</p>
+      <p class="hint" id="appVersion"></p>
+    </div>
+  </section>
+
+  <!-- First run -->
+  <section id="vWelcome" class="view" hidden>
+    <div class="pad narrow welcome">
+      <svg class="welcome-art" viewBox="0 0 120 80" aria-hidden="true">
+        <line x1="60" y1="40" x2="22" y2="18"/><line x1="60" y1="40" x2="98" y2="18"/><line x1="60" y1="40" x2="26" y2="64"/><line x1="60" y1="40" x2="94" y2="64"/>
+        <circle class="n-person" cx="60" cy="40" r="13"/><circle class="n-person" cx="22" cy="18" r="8"/><circle class="n-place" cx="98" cy="18" r="8"/><circle class="n-place" cx="26" cy="64" r="8"/><circle class="n-person" cx="94" cy="64" r="8"/>
+      </svg>
+      <h2>Load your Insight volumes</h2>
+      <p class="muted">Choose the two Insight on the Scriptures PDFs (it-1 and it-2). They're read once on this device to build the research index.</p>
+      <label class="btn primary file-btn big">
+        Choose PDFs
+        <input id="filePdf2" type="file" accept="application/pdf,.pdf" multiple hidden>
+      </label>
+      <div id="importProgress2"></div>
+    </div>
+  </section>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
