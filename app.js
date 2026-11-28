@@ -2,7 +2,7 @@
 import { parseVolume, buildIndex, extractRefs, refChapter, nameKey, titleToName, INDEX_FORMAT } from './parser.js';
 import { createGraph, startBackdrop } from './graph.js';
 
-const APP_VERSION = '0.7';
+const APP_VERSION = '0.8';
 const BRANCH_LIMIT = 16;   // ask to focus when an entry has more new connections than this
 const HUB_BATCH = 12;      // entries shown on a category branch before "+N more"
 const BATCH = 30;          // connections shown per batch ("+N more" for the rest)
@@ -384,7 +384,10 @@ const backdrop = startBackdrop($('backdrop'));
 function nodeFlags(key) {
   if (key.startsWith('M|')) return { more: (T.nodes[key]?.rest || []).length };
   if (isQuery(key)) return { query: true };
-  if (isCat(key)) return { hub: true, count: childrenOf(key).filter(k => !k.startsWith('M|')).length + ((T.nodes['M|' + key]?.rest || []).length) };
+  if (isCat(key)) {
+    const p = T.nodes[key].pending;
+    return { hub: true, closed: !!p, count: p ? p.length : childrenOf(key).filter(k => !k.startsWith('M|')).length + ((T.nodes['M|' + key]?.rest || []).length) };
+  }
   const f = {};
   if (T.nodes[key]?.rel) f.family = true;
   if (key.startsWith('G|')) f.group = true;
@@ -403,7 +406,7 @@ function startTree(key) {
   graph.snapCamera(key);
   select(key);
   // the first branch-out happens on its own; after that the user decides
-  setTimeout(() => branch(key), 650);
+  setTimeout(() => branch(key), 650); // only the category dots: the user chooses what to open
 }
 
 const childrenOf = key => Object.keys(T.nodes).filter(k => T.nodes[k].par === key);
@@ -427,7 +430,10 @@ function connections(key) {
 // connections not yet in the tree (and not already waiting in a "+N more" circle)
 const freshConnections = key => {
   const waiting = new Set();
-  for (const k in T.nodes) if (k.startsWith('M|')) for (const r of T.nodes[k].rest || []) waiting.add(r);
+  for (const k in T.nodes) {
+    if (k.startsWith('M|')) for (const r of T.nodes[k].rest || []) waiting.add(r);
+    if (isCat(k)) for (const p of T.nodes[k].pending || []) waiting.add(p.target);
+  }
   return connections(key).filter(c => !nodeForName(c.k) && !T.nodes[keyForName(c.k)] && !waiting.has(keyForName(c.k)) && !waiting.has(resolveName(c.k, key).key));
 };
 
@@ -507,6 +513,7 @@ function select(key, { keepCamera = false } = {}) {
 function tap(key) {
   if (!T.nodes[key]) return;
   if (key.startsWith('M|')) return tapMore(key);
+  if (isCat(key) && T.nodes[key].pending) return expandHub(key);
   select(key);
 }
 
@@ -521,29 +528,51 @@ function categorize(key, c) {
 }
 const catCounts = list => { const n = {}; for (const c of list) n[c.cat] = (n[c.cat] || 0) + 1; return n; };
 
-// Branch out: each category grows one branch, with every entry its own circle on it
+// Branch out: lay out one dot per category (Family 4, Places 3…). Nothing else grows until
+// the user picks a category; a category button on the card fills that one in straight away.
 function branch(key, only = null) {
   if (!resolve(key)) return;
   const fresh = freshConnections(key).map(c => categorize(key, c));
   const want = fresh.filter(c => !only || only.includes(c.cat));
   if (!want.length) { T.nodes[key].exp = true; T.nodes[key].partial = false; return statusInfo(key, 'Nothing left to add from this entry.'); }
   const born = [];
-  let added = 0;
+  let added = 0, cats = 0;
   for (const cat of CATS.map(c => c.id)) {
     const items = want.filter(c => c.cat === cat);
     if (!items.length) continue;
+    cats++;
     const hub = 'C|' + key + '|' + cat;
-    if (!T.nodes[hub]) { T.nodes[hub] = { par: key, cat, exp: true }; born.push(hub); }
-    added += addConnections(hub, items, key, true);
+    if (!T.nodes[hub]) { T.nodes[hub] = { par: key, cat, exp: false }; born.push(hub); }
+    const h = T.nodes[hub];
+    if (only) { delete h.pending; added += addConnections(hub, items, key, true); h.exp = true; }
+    else if (!h.exp) h.pending = [...(h.pending || []), ...items.filter(i => !(h.pending || []).some(p => p.target === i.target))].map(({ k, target, cat, count, type, score }) => ({ k, target, cat, count, type, score }));
+    else added += addConnections(hub, items, key, true);
   }
   T.nodes[key].exp = true;
-  T.nodes[key].partial = want.length < fresh.length;
+  T.nodes[key].partial = !!only && want.length < fresh.length;
   const newOnes = Object.keys(T.nodes).filter(k => T.nodes[k]._born);
   newOnes.forEach(k => delete T.nodes[k]._born);
   graph.relayout(born.concat(newOnes));
   graph.select(key, crossLinksOf(key));
   setTimeout(() => graph.focus(key), 60);
-  statusInfo(key, `Branched out to ${added} ${added === 1 ? 'entry' : 'entries'}${only ? ' in ' + only.map(c => CAT[c].label).join(', ') : ''}.`);
+  statusInfo(key, only ? `Added ${added} ${added === 1 ? 'entry' : 'entries'} in ${only.map(c => CAT[c].label).join(', ')}.`
+    : `${cats} categor${cats === 1 ? 'y' : 'ies'} found. Tap a colored dot to open that category.`);
+  autosave();
+}
+
+// open a category dot: its entries grow out of it
+function expandHub(hk) {
+  const h = T.nodes[hk];
+  const par = h.par;
+  const items = (h.pending || []).filter(i => !T.nodes[i.target] && !nodeForName(i.k));
+  delete h.pending;
+  h.exp = true;
+  const added = items.length ? addConnections(hk, items, par) : 0;
+  T.sel = hk;
+  graph.select(hk, []);
+  setTimeout(() => graph.focus(hk), 60);
+  renderPanel(hk);
+  statusHub(hk, added ? '' : 'These are already elsewhere in your tree.');
   autosave();
 }
 
@@ -552,8 +581,8 @@ function tapMore(moreKey) {
   const rest = T.nodes[moreKey].rest || [];
   const per = isCat(parentKey) ? HUB_BATCH : BATCH;
   const shown = rest.slice(0, per), left = rest.slice(per);
+  const ctx = T.nodes[moreKey]?.ctx || realParent(moreKey) || parentKey;
   delete T.nodes[moreKey];
-  const ctx = T.nodes[moreKey]?.ctx || parentKey;
   for (const k of shown) if (!T.nodes[k]) { T.nodes[k] = { par: parentKey, exp: false }; const rel = kinship(ctx, k); if (rel) T.nodes[k].rel = rel; }
   if (left.length) T.nodes[moreKey] = { par: parentKey, rest: left, ctx };
   graph.relayout([...shown, ...(left.length ? [moreKey] : [])]);
@@ -644,6 +673,7 @@ $('status').addEventListener('click', ev => {
   const key = T.sel;
   if (b.dataset.act === 'read') openPanel();
   else if (b.dataset.act === 'branch') branch(key);
+  else if (b.dataset.act === 'openhub') expandHub(key);
   else if (b.dataset.act === 'prune') prune(key);
   else if (b.dataset.act === 'other') statusPicker(key, keyName(key));
   else if (b.dataset.act === 'unmove') { graph.resetOffsets(key); setTimeout(() => graph.focus(key), 60); statusInfo(key); }
@@ -685,11 +715,16 @@ function searchBranch(key, raw) {
   autosave();
 }
 
-function statusHub(hk) {
+function statusHub(hk, note = '') {
   const h = T.nodes[hk], par = h.par;
+  if (h.pending) {
+    status(`<div class="st-head"><b>${esc(CAT[h.cat]?.label || 'Group')}</b><span class="st-desc">of ${esc(nodeLabel(par))} · ${h.pending.length} ${h.pending.length === 1 ? 'entry' : 'entries'}</span></div>
+      <div class="acts"><button class="btn small primary" data-act="openhub">Show ${esc(CAT[h.cat]?.label || 'them')} · ${h.pending.length}</button>${readBtn('Preview')}<button class="btn small ghost" data-act="prune">Remove</button></div>`);
+    return;
+  }
   const kids = childrenOf(hk).filter(k => !k.startsWith('M|'));
   const more = (T.nodes['M|' + hk]?.rest || []).length;
-  status(`<div class="st-head"><b>${esc(CAT[h.cat]?.label || 'Group')}</b><span class="st-desc">of ${esc(nodeLabel(par))} · ${kids.length + more} ${kids.length + more === 1 ? 'entry' : 'entries'}${more ? ` (${more} in the “+${more}” circle)` : ''}</span></div>
+  status(`<div class="st-head"><b>${esc(CAT[h.cat]?.label || 'Group')}</b><span class="st-desc">of ${esc(nodeLabel(par))} · ${kids.length + more} ${kids.length + more === 1 ? 'entry' : 'entries'}${more ? ` (${more} in the “+${more}” circle)` : ''}</span></div>${note ? `<div class="st-note">${esc(note)}</div>` : ''}
     <div class="acts">${readBtn('List them')}<button class="btn small ghost" data-act="prune">Remove this branch</button><button class="btn small ghost" data-open-node="${esc(par)}">Back to ${esc(nodeLabel(par))}</button></div>`);
 }
 
@@ -798,12 +833,12 @@ function renderEdgePanel(a, b) {
 // a category branch: its entries with a one-line description, and the passage that links each one
 function renderHubPanel(hk) {
   const h = T.nodes[hk], par = h.par, pr = resolve(par);
-  const kids = childrenOf(hk).filter(k => !k.startsWith('M|'));
-  let html = `<p class="ip-name">${esc(CAT[h.cat]?.label || 'Group')}</p><p class="ip-sub">connected to ${esc(nodeLabel(par))} · ${kids.length} shown</p>`;
+  const kids = h.pending ? h.pending.map(p => p.target) : childrenOf(hk).filter(k => !k.startsWith('M|'));
+  let html = `<p class="ip-name">${esc(CAT[h.cat]?.label || 'Group')}</p><p class="ip-sub">connected to ${esc(nodeLabel(par))} · ${kids.length} ${h.pending ? 'to show' : 'shown'}</p>${h.pending ? '<p class="hint">Tap the dot, or “Show” below the tree, to add these to the tree.</p>' : ''}`;
   for (const k of kids) {
     const r = resolve(k); const s = r && sub(r);
-    const rel = T.nodes[k]?.rel;
-    html += `<div class="mcard"><div class="mh"><span class="mt">${esc(nodeLabel(k))}${rel ? ` <span class="fam-tag">${esc(rel)}</span>` : ''}</span><button class="link" data-open-node="${esc(k)}">Open</button></div>${s ? `<p>${esc(s.desc)}</p>` : ''}`;
+    const rel = T.nodes[k]?.rel || (h.pending && h.cat === 'family' ? kinship(par, k) : null);
+    html += `<div class="mcard"><div class="mh"><span class="mt">${esc(nodeLabel(k))}${rel ? ` <span class="fam-tag">${esc(rel)}</span>` : ''}</span>${T.nodes[k] ? `<button class="link" data-open-node="${esc(k)}">Open</button>` : ''}</div>${s ? `<p>${esc(s.desc)}</p>` : ''}`;
     if (pr) { const p = parasMentioning(pr, keyName(k))[0]; if (p) { const name = nodeLabel(k).replace(/\s+\d.*$/, ''); const sent = sentencesOf(p.t).find(x => nameRe(name).test(x) || x.toLowerCase().includes(keyName(k))) || ''; if (sent) html += `<p class="link-sent">${highlight(sent, [name, keyName(k)], '')}</p><div class="cite">${citeOf(entry(pr), sub(pr), p)}</div>`; } }
     html += `</div>`;
   }

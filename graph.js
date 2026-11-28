@@ -52,15 +52,17 @@ export function createGraph(canvas, opts) {
     if (opts.group) for (const [, l] of m) l.sort((a, b) => opts.group(a) - opts.group(b)); // stable: keeps order within a group
     return m;
   };
-  const radiusOf = k => k === T.root ? 30 : k.startsWith('M|') ? 15 : k.startsWith('Q|') ? 16 : k.startsWith('C|') ? 9 : 20;
+  const radiusOf = k => k === T.root ? 30 : k.startsWith('M|') ? 15 : k.startsWith('Q|') ? 16 : k.startsWith('C|') ? (opts.flags(k).closed ? 13 : 9) : 20;
 
   // ---------- radial layout: every node owns an angular wedge, so branches can't cross
   function layout() {
     const K = kids();
     const lw = new Map(), weight = new Map(), depth = new Map();
     // category branch points are small and their labels sit beside them, so they need little room
-    const isHubKey = k => k.startsWith('C|');
-    const own = k => isHubKey(k) ? 40 : Math.max(92, labelW(opts.label(k)) + 34);
+    // (a closed category dot is a leaf, so its label does need room)
+    const isHubKey = k => k.startsWith('C|') && (K.get(k) || []).length > 0;
+    const hubLabel = k => opts.label(k) + ' · 00';
+    const own = k => isHubKey(k) ? 40 : Math.max(92, labelW(k.startsWith('C|') ? hubLabel(k) : opts.label(k)) + 34);
     const walk = (k, d) => {
       depth.set(k, d);
       const ch = K.get(k) || [];
@@ -289,7 +291,18 @@ export function createGraph(canvas, opts) {
       ctx.fillText('+' + f.more, x, y + 0.5);
     } else if (f.hub) {
       // a category branch point: a small solid dot in the category's color
+      if (f.closed) {
+        // closed: a gently pulsing ring invites a tap
+        const pr = r + (5 + 3 * Math.sin(now / 650 + k.length)) * Math.max(cam.z, 0.6);
+        ctx.strokeStyle = col.fill; ctx.globalAlpha = g * dim(k) * 0.35; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(x, y, pr, 0, TAU); ctx.stroke();
+        ctx.globalAlpha = g * dim(k);
+      }
       ctx.fillStyle = col.fill; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+      if (f.closed) {
+        ctx.fillStyle = '#ffffff'; ctx.font = `700 ${Math.max(8, 11 * cam.z)}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(f.count), x, y + 0.5);
+      }
       ctx.strokeStyle = '#f2f2f2'; ctx.lineWidth = Math.max(1.5, 2.5 * cam.z);
       ctx.beginPath(); ctx.arc(x, y, Math.max(0.1, r - 1), 0, TAU); ctx.stroke();
     } else if (f.query) {

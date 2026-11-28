@@ -1,4 +1,4 @@
-# Insight Research Tree · version 0.7
+# Insight Research Tree · version 0.8
 
 A visual research tree for people and places in *Insight on the Scriptures*. The app reads your own copies of the two Insight PDFs (it-1 and it-2) on your device and builds a searchable index. Nothing is uploaded anywhere.
 
@@ -20,6 +20,7 @@ To load a newer printing later: **Settings → Load Insight PDFs**. You can repl
 ## Using it
 
 - **+** starts a new search. If several entries share a name (there are 31 Zechariahs), you pick which one before the tree is built.
+- A new search shows only the categories found for that entry (Family 4, Places 3, Things 6…), each as a colored dot with its count. Tap a dot to open that category; nothing else grows until you choose.
 - The first branch-out happens on its own. After that, tapping a circle only selects it, so you can read about it first. Click **Branch out** below the tree, or double-click the circle, to reveal its connections.
 - The tree recenters on whatever you select and zooms out enough to keep the whole tree in view. Drag empty space to pan; scroll or pinch to zoom.
 - **Drag a circle** to move it. Everything branched out from it moves too. **Put back** returns it to its spot.
