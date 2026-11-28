@@ -8,7 +8,11 @@ const PALETTE = {
   family: { fill: '#d6407f', ink: '#c2306c' },
   query: { fill: '#a02b3a', ink: '#a02b3a' },
   place: { fill: '#4a8b3c', ink: '#3f7a33' },
-  other: { fill: '#ef8a1e', ink: '#d0730f' },
+  peoples: { fill: '#6d4c9f', ink: '#5d3f8c' },
+  things: { fill: '#ef8a1e', ink: '#c96d0c' },
+  time: { fill: '#1f9a8a', ink: '#16806f' },
+  teachings: { fill: '#6b7781', ink: '#535e67' },
+  other: { fill: '#6b7781', ink: '#535e67' },
   more: { fill: '#9a9a9a', ink: '#4a4a4a' },
   missing: { fill: '#c9c9c9', ink: '#a02b3a' },
   trunk: '#1c1c1c',
@@ -48,13 +52,15 @@ export function createGraph(canvas, opts) {
     if (opts.group) for (const [, l] of m) l.sort((a, b) => opts.group(a) - opts.group(b)); // stable: keeps order within a group
     return m;
   };
-  const radiusOf = k => k === T.root ? 30 : k.startsWith('M|') ? 15 : k.startsWith('Q|') ? 16 : 20;
+  const radiusOf = k => k === T.root ? 30 : k.startsWith('M|') ? 15 : k.startsWith('Q|') ? 16 : k.startsWith('C|') ? 9 : 20;
 
   // ---------- radial layout: every node owns an angular wedge, so branches can't cross
   function layout() {
     const K = kids();
     const lw = new Map(), weight = new Map(), depth = new Map();
-    const own = k => Math.max(92, labelW(opts.label(k)) + 34);
+    // category branch points are small and their labels sit beside them, so they need little room
+    const isHubKey = k => k.startsWith('C|');
+    const own = k => isHubKey(k) ? 40 : Math.max(92, labelW(opts.label(k)) + 34);
     const walk = (k, d) => {
       depth.set(k, d);
       const ch = K.get(k) || [];
@@ -78,9 +84,16 @@ export function createGraph(canvas, opts) {
     const maxD = Math.max(...depth.values());
     const R = [0];
     for (let d = 1; d <= maxD; d++) {
-      let need = R[d - 1] + (d === 1 ? 190 : 165);
-      for (const [k, dd] of depth) if (dd === d) { const [a0, a1] = ang.get(k); need = Math.max(need, lw.get(k) / Math.max(a1 - a0, 0.0001)); }
+      let allHubs = true;
+      for (const [k, dd] of depth) if (dd === d && !isHubKey(k)) allHubs = false;
+      let need = R[d - 1] + (allHubs ? 120 : d === 1 ? 190 : 165);
+      for (const [k, dd] of depth) if (dd === d && !isHubKey(k)) { const [a0, a1] = ang.get(k); need = Math.max(need, lw.get(k) / Math.max(a1 - a0, 0.0001)); }
       R.push(Math.min(need, 60000));
+    }
+    // put category branch points halfway out, so each category reads as one limb
+    for (let d = 1; d < R.length - 1; d++) {
+      let hubs = true; for (const [k, dd] of depth) if (dd === d && !isHubKey(k)) hubs = false;
+      if (hubs) R[d] = Math.max(R[d], R[d - 1] + (R[d + 1] - R[d - 1]) * 0.5);
     }
     const pos = new Map();
     for (const k of order) {
@@ -172,6 +185,7 @@ export function createGraph(canvas, opts) {
     const f = opts.flags(k);
     if (f.more) return PALETTE.more;
     if (f.query) return PALETTE.query;
+    if (f.hub) return PALETTE[opts.type(k)] || PALETTE.other;
     if (f.family) return PALETTE.family;
     if (f.missing) return PALETTE.missing;
     return PALETTE[opts.type(k)] || PALETTE.other;
@@ -273,6 +287,11 @@ export function createGraph(canvas, opts) {
       ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = '#3a3a3a'; ctx.font = `700 ${Math.max(9, 12 * cam.z)}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText('+' + f.more, x, y + 0.5);
+    } else if (f.hub) {
+      // a category branch point: a small solid dot in the category's color
+      ctx.fillStyle = col.fill; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+      ctx.strokeStyle = '#f2f2f2'; ctx.lineWidth = Math.max(1.5, 2.5 * cam.z);
+      ctx.beginPath(); ctx.arc(x, y, Math.max(0.1, r - 1), 0, TAU); ctx.stroke();
     } else if (f.query) {
       // a search branch: solid red circle with a small magnifier
       ctx.fillStyle = col.fill; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
@@ -317,7 +336,8 @@ export function createGraph(canvas, opts) {
     if (cam.z < 0.3 && !important) return;
     const size = Math.max(clamp(12 * cam.z, 0, 14) * (k === T.root ? 1.15 : 1), important ? 11 : 8.5);
     const r = radiusOf(k) * cam.z;
-    const text = opts.label(k).toUpperCase();
+    const fl = opts.flags(k);
+    const text = (opts.label(k) + (fl.hub ? ' · ' + fl.count : '')).toUpperCase();
     const col = colorOf(k);
     ctx.save();
     ctx.globalAlpha = clamp((g - 0.15) / 0.6, 0, 1) * dim(k);
@@ -451,6 +471,7 @@ export function createGraph(canvas, opts) {
     zoomBy(f) { camT = { ...camT, z: clamp(camT.z * f, 0.03, 3) }; },
     resetOffsets(k) { const K = kids(); const st = [k]; while (st.length) { const c = st.pop(); if (T.nodes[c]) delete T.nodes[c].off; for (const cc of K.get(c) || []) st.push(cc); } relayout(); },
     setRunning(v) { running = v; },
+    camera() { return { ...cam, target: { ...camT }, nodes: [...disp.entries()].map(([k, d]) => [k, Math.round(d.tx), Math.round(d.ty)]) }; },
     screenPos(k) { if (!disp.get(k)) return null; const r = canvas.getBoundingClientRect(); const [x, y] = pt(k); return { x: x + r.left, y: y + r.top }; },
     edgeMid(a, b) { if (!disp.get(a) || !disp.get(b)) return null; const r = canvas.getBoundingClientRect(); const [x1, y1] = pt(a), [x2, y2] = pt(b); return { x: (x1 + x2) / 2 + r.left, y: (y1 + y2) / 2 + r.top }; },
     rename(o, n) { if (disp.has(o)) { disp.set(n, disp.get(o)); disp.delete(o); } if (sel === o) sel = n; },

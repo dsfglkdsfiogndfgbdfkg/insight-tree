@@ -1,4 +1,4 @@
-# Insight Research Tree · version 0.6
+# Insight Research Tree · version 0.7
 
 A visual research tree for people and places in *Insight on the Scriptures*. The app reads your own copies of the two Insight PDFs (it-1 and it-2) on your device and builds a searchable index. Nothing is uploaded anywhere.
 
@@ -25,7 +25,8 @@ To load a newer printing later: **Settings → Load Insight PDFs**. You can repl
 - **Drag a circle** to move it. Everything branched out from it moves too. **Put back** returns it to its spot.
 - **Tap a branch** between two circles to see how they're connected: the passages in each entry that mention the other, with volume, page, and scriptures.
 - Every circle's card below the tree lets you branch out to everything, just **people**, just **places**, or **Find** something specific. Find understands ideas, not just exact words: *family*, *sons*, *wife*, *home*, *war*, *death*, *temple*, *travel*, *prophecy*. Results grow on their own red search branch, and the rest of the tree fades back while it's selected.
-- Family members of a person are pink and grouped together; other people are blue. Tap one to see the relationship (mother-in-law, spouse, brother-in-law…).
+- Branching out grows one limb per category: **Family** (pink), **People** (blue), **Places** (green), **Peoples & nations** (purple), **Things** (orange: animals, plants, materials, objects), **Time & festivals** (teal) and **Teachings & topics** (gray). Every entry still has its own circle on its category's limb. Tap the small dot where a limb starts to list that category; tap a category button on the card to add just that one.
+- Tap a family member to see the relationship (mother-in-law, spouse, brother-in-law…).
 - The **⌄** button hides the tools at the bottom; the **›** button hides the Insight text on the right. Tabs at the edges bring them back.
 - When an entry mentions a name shared by several entries, the app works out which one is meant from the scriptures both entries cite. It only asks you when the entry itself involves more than one of them. **Different …?** lets you switch if a match is wrong.
 - Numbers after a name (Judah 3) are Insight's own numbering for entries that share a heading.

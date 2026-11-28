@@ -76,6 +76,35 @@ export function classify(desc, proper = false) {
   return pl > pe ? 'place' : 'person';
 }
 
+// ---------- categories beyond people and places
+const MONTHS = new Set(['ABIB', 'NISAN', 'ZIV', 'IYYAR', 'SIVAN', 'TAMMUZ', 'AB', 'ELUL', 'ETHANIM', 'TISHRI', 'BUL', 'HESHVAN', 'CHISLEV', 'KISLEV', 'TEBETH', 'SHEBAT', 'ADAR', 'VEADAR']);
+const TIME_RE = /\b(month|months|festival|feast|week|weeks|calendar|day of|days of|year|years|hour|hours|season|seasons|sabbath|jubilee|new moon|watch of the night|era|age)\b/i;
+const THING_RE = /\b(crop|crops|cereal|animals|bird|birds|beast|beasts|insect|insects|fish|reptile|serpent|snake|lizard|tree|trees|plant|plants|herb|herbs|shrub|bush|flower|flowers|grain|grains|cereal|vine|fruit|fruits|nut|reed|grass|thorn|stone|stones|gem|gems|jewel|metal|metals|mineral|wood|timber|cloth|fabric|linen|wool|leather|dye|color|vessel|vessels|instrument|instruments|weapon|weapons|tool|tools|utensil|implement|garment|garments|clothing|robe|headdress|building|structure|container|jar|lamp|chest|box|measure|measures|unit|weight|weights|coin|coins|money|food|bread|wine|oil|spice|spices|perfume|ointment|incense|ornament|jewelry|vehicle|chariot|ship|boat|furniture|musical|gum|resin|salt|honey|milk|cake|dish|bowl|cup|basket|net|rope|sword|spear|shield|bow|arrow|armor|helmet|seal|ring|crown|throne|altar|pillar|gate|wall|tower|well|cistern|pit)\b/i;
+const GROUP_RE = /^(the|all the|an?)?\s*(arab\s+)?(descendants|people|peoples|tribe|tribes|nation|nations|inhabitants|race|family|families|clan|clans)\b/i;
+function refineCategory(e, s) {
+  const lead = (s.desc || '') + ' ' + (s.paras[0]?.t || '').slice(0, 260);
+  const first = s.desc || '';
+  const base0 = e.title.replace(/,.*$/, '');
+  if (MONTHS.has(base0) || /\b(PASSOVER|PENTECOST|FESTIVAL|FEAST|SABBATH|JUBILEE|NEW MOON|ATONEMENT DAY|PURIM|CALENDAR)\b/.test(e.title)) return 'time';
+  if (s.type === 'person' || s.type === 'place') {
+    if (GROUP_RE.test(first)) return 'peoples';
+    if (/ITES?$|ITESS$|IANS?$/.test(e.title.replace(/,.*$/, '')) && s.type === 'person' && /\bdescendants?\b|\bpeople\b|\bnation\b|\binhabitants?\b/i.test(first)) return 'peoples';
+    return s.type;
+  }
+  // the old catch-all "other"
+  const base = e.title.replace(/,.*$/, '');
+  if (/\b(BOOKS? OF|LETTERS? (TO|OF)|GOOD NEWS|ACCORDING TO)\b/.test(e.title)) return 'teachings';
+  if (MONTHS.has(base) || /\b(PASSOVER|PENTECOST|FESTIVAL|FEAST|SABBATH|JUBILEE|NEW MOON|ATONEMENT|DEDICATION|PURIM|BOOTHS|CALENDAR|MONTH|WEEK)\b/.test(e.title)) return 'time';
+  if (GROUP_RE.test(first) || /ITES$|ITE$/.test(base) && /\b(descendants?|people|nation|tribe|inhabitants?)\b/i.test(lead)) return 'peoples';
+  // time only when the entry says so up front: "A day set apart…", "The seventh month…"
+  const head7 = first.split(/\s+/).slice(0, 7).join(' ');
+  if (TIME_RE.test(head7) && !THING_RE.test(head7)) return 'time';
+  // "The Hebrew word … refers to a tree": judge by the first two sentences
+  const two = lead.slice(0, 320);
+  if (THING_RE.test(first) || (/^(the|a)\s+(hebrew|greek|aramaic)\s+(word|term)/i.test(first) && THING_RE.test(two))) return 'things';
+  return 'teachings';
+}
+
 // strip the pronunciation/meaning lead-in: "(Zech·a·ri·ah) [Jehovah Has Remembered]." / "(Gal·i·lee) [District], GALILEAN (Gal·i·le·an)."
 export function splitIntro(t) {
   let i = 0;
@@ -343,14 +372,14 @@ export async function parseVolume(doc, onProgress = () => {}) {
       if (s.n && /^[\[(]/.test(lead)) { const [, rest] = splitIntro(lead); if (rest) lead = rest; }
       const body = s.paras.slice(0, 3).map(p => p.t).join(' ');
       s.desc = firstSentence(lead) || firstSentence(body);
-      const proper = /^\(/.test(e.intro) || !!s.n;
+      const proper = /^\([A-Z]/.test(e.intro) || !!s.n;
       s.type = classify(lead.length > 60 ? lead : body, proper);
       const sc = classifyScore(lead.length > 60 ? lead : body);
       s.margin = Math.abs(sc.pl - sc.pe);
     }
-    if (/LOCATIONS ON MAP|^MAP\b/.test(e.title)) continue;
+    if (/LOCATIONS ON MAP|^MAP\b|^(OF|AND|THE|IN|TO) /.test(e.title)) continue;
     // a proper name is written with a capital inside sentences; topics ("ark", "brother-in-law marriage") are not
-    if (!/^\(/.test(e.intro) && e.subs.every(s => !s.n)) {
+    if (!/^\([A-Z]/.test(e.intro) && e.subs.every(s => !s.n)) {
       const all = e.subs.flatMap(s => s.paras.map(p => p.t)).join(' ').slice(0, 6000);
       const nm = e.name.split(' ')[0];
       const re = new RegExp('[a-z,;:’)]\\s+' + nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b');
@@ -362,13 +391,17 @@ export async function parseVolume(doc, onProgress = () => {}) {
     const fix = { SATAN: 'person', ARK: 'other', BEHEMOTH: 'other', LEVIATHAN: 'other' }[e.title];
     if (fix) e.subs.forEach(s => (s.type = fix));
     if (/\b(BOOKS? OF|LETTERS? (TO|OF)|GOOD NEWS|ACCORDING TO)\b/.test(e.title)) e.subs.forEach(s => (s.type = 'other')); // "RUTH, BOOK OF" etc.
+    // finer categories: peoples and nations, things, time and festivals, teachings and topics
+    for (const s of e.subs) s.type = refineCategory(e, s);
     out.push(e);
   }
   return { vol, printing, code, entries: out };
 }
 
 // ---------- building the search index ----------
-export const INDEX_FORMAT = 5;
+export const INDEX_FORMAT = 6;
+// everyday words that are also Insight topics: too common to be useful as branches
+const TOPIC_STOP = new Set(['well', 'still', 'even', 'last', 'like', 'mark', 'rest', 'present', 'number', 'time', 'times', 'day', 'days', 'year', 'years', 'name', 'names', 'word', 'words', 'people', 'land', 'house', 'life', 'way', 'place', 'part', 'end', 'number', 'man', 'men', 'woman', 'women', 'son', 'sons', 'daughter', 'father', 'mother', 'king', 'kings', 'earth', 'world', 'heaven', 'heavens', 'hand', 'hands', 'head', 'heart', 'eye', 'eyes', 'body', 'water', 'city', 'work', 'works', 'power', 'account', 'record', 'book', 'books', 'letter', 'line', 'family', 'kingdom', 'nation', 'nations', 'right', 'left', 'face', 'mouth', 'voice', 'spirit', 'soul', 'flesh', 'blood', 'ground', 'field', 'door', 'river', 'mountain', 'mountains', 'sea', 'gate', 'gates', 'wall', 'walls', 'road', 'thing', 'things', 'first', 'second', 'third', 'one', 'two', 'three', 'seven', 'twelve', 'forty', 'hundred', 'thousand', 'month', 'week', 'hour', 'morning', 'evening', 'night', 'light', 'darkness', 'fire', 'south', 'north', 'east', 'west', 'side', 'back', 'foot', 'feet', 'child', 'children', 'brother', 'brothers', 'sister', 'wife', 'husband', 'servant', 'servants', 'master', 'lord', 'nature', 'form', 'order', 'truth', 'will', 'mind', 'see', 'come', 'came', 'give', 'gave', 'make', 'made', 'take', 'took', 'call', 'called', 'tell', 'told', 'note', 'mean', 'means', 'meaning', 'term', 'expression', 'sense', 'case', 'example', 'evidence', 'view', 'point', 'fact', 'basis', 'reason', 'result', 'purpose', 'manner', 'kind', 'group', 'member', 'members', 'head', 'heads', 'office', 'army', 'war', 'house', 'tent', 'camp', 'city', 'town', 'village', 'stone', 'stones', 'tree', 'trees', 'gold', 'silver', 'bread', 'wine', 'oil', 'food', 'clothing', 'garment', 'garments']);
 const GEO_NEXT = new Set(['River', 'Valley', 'Sea', 'Mountains', 'Mountain', 'Desert', 'Wilderness', 'Gate', 'Plain', 'Plains', 'Brook', 'Pool', 'Region', 'Basin', 'Rift', 'Range', 'Lake', 'Gulf', 'Bay', 'Road', 'Highway', 'Valley’s', 'Christ', 'Scriptures']);
 const GEO_PREV = new Set(['Mount', 'Lake', 'Sea', 'River', 'King', 'Queen']);
 const STOP = new Set(['greek', 'christian', 'christians', 'father', 'mother', 'brother', 'sister', 'roman', 'romans', 'kingdom', 'revelation', 'sea', 'river', 'valley', 'exodus', 'messiah', 'high priest', 'pentecost', 'christian greek scriptures', 'greek scriptures', 'christ', 'jehovah', 'book', 'god', 'hebrew scriptures', 'spirit', 'heaven', 'earth', 'temple', 'angel', 'devil', 'prophet', 'priest', 'woman', 'name', 'word', 'bible', 'scriptures', 'hebrew', 'aramaic', 'latin', 'gentile', 'gentiles', 'jew', 'jews', 'friend', 'servant', 'slave', 'city', 'land', 'mount', 'mountain', 'wilderness', 'desert', 'on', 'so', 'no', 'in', 'at', 'he', 'me', 'am', 'as', 'be', 'is', 'it', 'or', 'the', 'will', 'hope', 'joy', 'love', 'life', 'god', 'man', 'king', 'lord', 'son', 'law', 'all', 'one', 'see', 'this', 'that', 'then', 'they', 'there', 'thus', 'but', 'when', 'what', 'some', 'while', 'how', 'here', 'heb', 'gr', 'lat', 'compare']);
@@ -384,7 +417,7 @@ export function buildIndex(volumes) {
   const names = new Map();
   entries.forEach((e, i) => {
     const types = new Set(e.subs.map(s => s.type));
-    if (!types.has('person') && !types.has('place')) return;
+    if (!types.has('person') && !types.has('place') && !types.has('peoples')) return;
     const k = nameKey(e.name);
     if (k.length < 2 || STOP.has(k)) return;
     if (!names.has(k)) names.set(k, []);
@@ -404,7 +437,7 @@ export function buildIndex(volumes) {
     if (k === nameKey(entries[ti].name)) return;
     aliases[k] = [ti, si];
     const tt = si >= 0 ? entries[ti].subs[si].type : entries[ti].subs[0].type;
-    if ((tt === 'person' || tt === 'place') && !names.has(k) && k.length > 1 && !STOP.has(k)) names.set(k, [ti]);
+    if ((tt === 'person' || tt === 'place' || tt === 'peoples') && !names.has(k) && k.length > 1 && !STOP.has(k)) names.set(k, [ti]);
   });
   // Settle unclear person/place calls by how the rest of Insight uses the name:
   // "in Gath", "the city of Gath", "king of Gath" read as a place; "Gath’s son", "Gath said" as a person.
@@ -413,7 +446,7 @@ export function buildIndex(volumes) {
     if (e.subs.length !== 1 || e.subs[0].n) return;
     const s0 = e.subs[0];
     if (['SATAN', 'BEHEMOTH', 'LEVIATHAN'].includes(e.title)) return;
-    if ((s0.type === 'person' || s0.type === 'place') && (s0.margin ?? 99) < 3.5) weak.set(nameKey(e.name), { i, pl: 0, pe: 0 });
+    if ((s0.type === 'person' || s0.type === 'place') && (s0.margin ?? 99) < 3.5 && !GROUP_RE.test(s0.desc || '')) weak.set(nameKey(e.name), { i, pl: 0, pe: 0 });
   });
   if (weak.size) {
     const PREP = new Set(['in', 'at', 'to', 'from', 'near', 'toward', 'into', 'through', 'around', 'across', 'via', 'within', 'outside', 'reached', 'entered', 'left', 'inhabitants', 'out']);
@@ -442,6 +475,19 @@ export function buildIndex(volumes) {
     }
   }
   const maxWords = Math.max(...[...names.keys()].map(k => k.split(' ').length));
+  // things, time and teachings are written in lowercase in running text ("the barley harvest", "gleaning")
+  const topics = new Map();
+  entries.forEach((e, i) => {
+    if (!e.subs.every(s => s.type === 'things' || s.type === 'time' || s.type === 'teachings')) return;
+    if (/\b(BOOKS? OF|LETTERS? (TO|OF)|GOOD NEWS|ACCORDING TO)\b/.test(e.title)) return;
+    if (e.subs.length === 1 && /^See [A-Z]/.test(e.subs[0].paras[0]?.t || '')) return;
+    const k = nameKey(e.name);
+    if (k.length < 4 || k.split(' ').length > 3 || TOPIC_STOP.has(k) || names.has(k)) return;
+    if (!topics.has(k)) topics.set(k, []);
+    topics.get(k).push(i);
+  });
+  for (const [k, v] of topics) names.set(k, v); // so the app can look them up like any other name
+  const singular = w => w.endsWith('ies') ? w.slice(0, -3) + 'y' : w.endsWith('es') && topics.has(w.slice(0, -2)) ? w.slice(0, -2) : w.endsWith('s') ? w.slice(0, -1) : w;
 
   // scan paragraphs for names
   const mentions = {}; // nameKey -> [[e,s,p], ...]
@@ -471,6 +517,19 @@ export function buildIndex(volumes) {
             i += n - 1; break;
           }
         }
+        // lowercase topic words
+        const low = clean.toLowerCase().replace(/[,;:.!?()\[\]—–“”"]/g, ' | ').match(/\||[a-z][a-z\-]*/g) || [];
+        for (let i = 0; i < low.length; i++) {
+          if (low[i] === '|' || low[i].length < 4 && !(low[i + 1] && low[i + 1] !== '|')) continue;
+          for (const n of [3, 2, 1]) {
+            if (i + n > low.length || low.slice(i, i + n).includes('|')) continue;
+            const parts = low.slice(i, i + n); parts[n - 1] = singular(parts[n - 1]);
+            const k = parts.join(' ');
+            const k2 = low.slice(i, i + n).join(' ');
+            const hit = topics.has(k2) ? k2 : topics.has(k) ? k : null;
+            if (hit) { seen.add(hit); i += n - 1; break; }
+          }
+        }
         for (const k of seen) {
           (mentions[k] = mentions[k] || []).push([ei, si, pi]);
           if (k !== selfKey) links[ei][si][k] = (links[ei][si][k] || 0) + 1;
@@ -480,5 +539,12 @@ export function buildIndex(volumes) {
   });
   const nameList = {};
   for (const [k, arr] of names) nameList[k] = arr;
-  return { entries, names: nameList, mentions, links, aliases };
+  // how common each name is across Insight: everyday topics mentioned everywhere make poor branches
+  const df = {};
+  for (const [k, arr] of Object.entries(mentions)) df[k] = arr.length;
+  for (const [k] of topics) if ((df[k] || 0) > 1400) {
+    delete nameList[k];
+    for (const per of links) for (const l of per) delete l[k];
+  }
+  return { entries, names: nameList, mentions, links, aliases, df };
 }

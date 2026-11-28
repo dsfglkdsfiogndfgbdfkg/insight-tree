@@ -2,8 +2,9 @@
 import { parseVolume, buildIndex, extractRefs, refChapter, nameKey, titleToName, INDEX_FORMAT } from './parser.js';
 import { createGraph, startBackdrop } from './graph.js';
 
-const APP_VERSION = '0.6';
+const APP_VERSION = '0.7';
 const BRANCH_LIMIT = 16;   // ask to focus when an entry has more new connections than this
+const HUB_BATCH = 12;      // entries shown on a category branch before "+N more"
 const BATCH = 30;          // connections shown per batch ("+N more" for the rest)
 
 // ---------------------------------------------------------------- storage
@@ -60,11 +61,19 @@ const sub = ([ei, si]) => IX.entries[ei].subs[si];
 const entry = ([ei]) => IX.entries[ei];
 const allOptions = k => IX.byName.get(k) || [];
 // for branching, prefer people and places over books and topics that share the name
-const options = k => { const all = allOptions(k); const pp = all.filter(o => sub(o).type !== 'other'); return pp.length ? pp : all; };
+const PROPER = new Set(['person', 'place', 'peoples']);
+const options = k => { const all = allOptions(k); const pp = all.filter(o => PROPER.has(sub(o).type)); return pp.length ? pp : all; };
+// categories, in the order their branches appear
+const CATS = [
+  { id: 'family', label: 'Family' }, { id: 'person', label: 'People' }, { id: 'place', label: 'Places' },
+  { id: 'peoples', label: 'Peoples & nations' }, { id: 'things', label: 'Things' },
+  { id: 'time', label: 'Time & festivals' }, { id: 'teachings', label: 'Teachings & topics' },
+];
+const CAT = Object.fromEntries(CATS.map(c => [c.id, c]));
 function nameType(k) {
-  const c = { person: 0, place: 0, other: 0 };
-  for (const o of options(k)) c[sub(o).type]++;
-  return c.person >= c.place && c.person >= c.other ? 'person' : c.place >= c.other ? 'place' : 'other';
+  const c = {};
+  for (const o of options(k)) { const t = sub(o).type; c[t] = (c[t] || 0) + 1; }
+  return Object.entries(c).sort((x, y) => y[1] - x[1] || (PROPER.has(y[0]) - PROPER.has(x[0])))[0]?.[0] || 'teachings';
 }
 const displayName = e => /\b(BOOKS? OF|LETTERS? (TO|OF)|GOOD NEWS|ACCORDING TO)\b/.test(e.title) ? titleToName(e.title).replace(/ Of\b/g, ' of').replace(/ To\b/g, ' to').replace(/ The\b/g, ' the') : e.name.replace(/\s*,\s*[IVX]+$/, '');
 
@@ -87,11 +96,14 @@ function keyName(key) {
   return '';
 }
 const isQuery = k => k.startsWith('Q|');
-// the entry a node really hangs from (search branches sit between a node and its results)
-const realParent = k => { let p = T?.nodes[k]?.par; while (p && isQuery(p)) p = T.nodes[p]?.par; return p; };
+const isCat = k => k.startsWith('C|');
+const isHub = k => isQuery(k) || isCat(k);
+// the entry a node really hangs from (category and search branches sit between a node and its results)
+const realParent = k => { let p = T?.nodes[k]?.par; while (p && isHub(p)) p = T.nodes[p]?.par; return p; };
 function nodeLabel(key) {
   if (key.startsWith('M|')) return '';
   if (isQuery(key)) return '“' + (T?.nodes[key]?.query || key.split('|').pop()) + '”';
+  if (isCat(key)) return CAT[T?.nodes[key]?.cat || key.split('|').pop()]?.label || 'Group';
   const r = resolve(key);
   if (r) { const e = entry(r), s = sub(r); return displayName(e) + (s.n ? ' ' + s.n.replace(/\s/g, '') : ''); }
   if (key.startsWith('G|')) { const o = options(key.slice(2))[0]; return o ? displayName(entry(o)) : key.slice(2); }
@@ -99,6 +111,7 @@ function nodeLabel(key) {
 }
 function nodeType(key) {
   if (isQuery(key)) return 'query';
+  if (isCat(key)) return T?.nodes[key]?.cat || key.split('|').pop();
   const r = resolve(key);
   if (r) return sub(r).type;
   if (key.startsWith('G|')) return nameType(key.slice(2));
@@ -170,7 +183,7 @@ function suggestions(q) {
     if (n.startsWith(k)) starts.push(n); else if (k.length > 2 && n.includes(k)) contains.push(n);
     if (starts.length > 40) break;
   }
-  const typeRank = n => ({ person: 0, place: 0, other: 1 }[nameType(n)]);
+  const typeRank = n => (PROPER.has(nameType(n)) ? 0 : 1);
   starts.sort((a, b) => (a === k ? -1 : b === k ? 1 : 0) || typeRank(a) - typeRank(b) || a.length - b.length || a.localeCompare(b));
   return [...starts, ...contains].slice(0, 12);
 }
@@ -371,6 +384,7 @@ const backdrop = startBackdrop($('backdrop'));
 function nodeFlags(key) {
   if (key.startsWith('M|')) return { more: (T.nodes[key]?.rest || []).length };
   if (isQuery(key)) return { query: true };
+  if (isCat(key)) return { hub: true, count: childrenOf(key).filter(k => !k.startsWith('M|')).length + ((T.nodes['M|' + key]?.rest || []).length) };
   const f = {};
   if (T.nodes[key]?.rel) f.family = true;
   if (key.startsWith('G|')) f.group = true;
@@ -406,28 +420,34 @@ function connections(key) {
   const own = keyName(key);
   return Object.entries(links)
     .filter(([k]) => k !== own)
-    .map(([k, count]) => ({ k, count, type: nameType(k) }))
-    .filter(c => c.type !== 'other')
-    .sort((a, b) => b.count - a.count || a.k.localeCompare(b.k));
+    // rank by how often this entry mentions it, weighted toward names that aren't mentioned everywhere
+    .map(([k, count]) => ({ k, count, type: nameType(k), score: count * Math.log(6500 / ((IX.df || {})[k] || 30)) }))
+    .sort((a, b) => b.score - a.score || a.k.localeCompare(b.k));
 }
-const freshConnections = key => connections(key).filter(c => !nodeForName(c.k) && !T.nodes[keyForName(c.k)]);
+// connections not yet in the tree (and not already waiting in a "+N more" circle)
+const freshConnections = key => {
+  const waiting = new Set();
+  for (const k in T.nodes) if (k.startsWith('M|')) for (const r of T.nodes[k].rest || []) waiting.add(r);
+  return connections(key).filter(c => !nodeForName(c.k) && !T.nodes[keyForName(c.k)] && !waiting.has(keyForName(c.k)) && !waiting.has(resolveName(c.k, key).key));
+};
 
 // nodes already in the tree that this node's entry mentions (or that mention it), excluding parent/children
 function crossLinksOf(key) {
+  if (isCat(key)) return [];
   if (isQuery(key)) return (T.nodes[key].links || []).filter(l => T.nodes[l]).map(l => [key, l]);
   if (!resolve(key)) return [];
   const mine = new Set(connections(key).map(c => c.k));
   const own = keyName(key);
   const out = [];
   for (const o in T.nodes) {
-    if (o === key || o.startsWith('M|') || T.nodes[o].par === key || T.nodes[key].par === o) continue;
+    if (o === key || o.startsWith('M|') || isHub(o) || T.nodes[o].par === key || T.nodes[key].par === o || realParent(o) === key || realParent(key) === o) continue;
     const ok = mine.has(keyName(o)) || (resolve(o) && (IX.links[resolve(o)[0]][resolve(o)[1]] || {})[own]);
     if (ok) out.push([key, o]);
   }
   return out;
 }
 
-function addConnections(key, list, ctx = key) {
+function addConnections(key, list, ctx = key, quiet = false) {
   const keys = [], auto = {};
   for (const c of list) {
     if (nodeForName(c.k)) continue;
@@ -437,7 +457,8 @@ function addConnections(key, list, ctx = key) {
     if (res.auto) auto[nk] = res.guess ? 'guess' : 'context';
     keys.push(nk);
   }
-  const shown = keys.slice(0, BATCH), rest = keys.slice(BATCH);
+  const per = isCat(key) ? HUB_BATCH : BATCH;
+  const shown = keys.slice(0, per), rest = keys.slice(per);
   for (const k of shown) {
     T.nodes[k] = { par: key, exp: false, ...(auto[k] ? { auto: auto[k] } : {}) };
     const rel = kinship(ctx, k);
@@ -449,7 +470,8 @@ function addConnections(key, list, ctx = key) {
   const allRest = [...rest, ...prevRest.filter(k => !T.nodes[k] && !rest.includes(k))];
   if (allRest.length) T.nodes[moreKey] = { par: key, rest: allRest, ctx };
   T.nodes[key].exp = true;
-  graph.relayout([...shown, ...(allRest.length ? [moreKey] : [])]);
+  if (quiet) { for (const k of [...shown, ...(allRest.length ? [moreKey] : [])]) T.nodes[k]._born = true; }
+  else graph.relayout([...shown, ...(allRest.length ? [moreKey] : [])]);
   return shown.length;
 }
 
@@ -477,6 +499,7 @@ function select(key, { keepCamera = false } = {}) {
   renderPanel(key);
   if (key.startsWith('G|')) return statusPicker(key);
   if (isQuery(key)) return statusQuery(key);
+  if (isCat(key)) return statusHub(key);
   if (!resolve(key)) return status(`<b>${esc(nodeLabel(key))}</b> isn’t in the loaded source anymore. It may have been renamed or removed in this printing.`);
   statusInfo(key);
 }
@@ -487,24 +510,48 @@ function tap(key) {
   select(key);
 }
 
-function branch(key) {
+// Which category does a candidate fall in? Family is a person who is kin to this node.
+function categorize(key, c) {
+  const target = resolveName(c.k, key).key;
+  // use the entry it actually resolved to: "Moab" in Ruth is the land (Moab 2), not Lot's son
+  const tr = resolve(target);
+  let cat = tr ? sub(tr).type : c.type;
+  if (cat === 'person' && kinship(key, target)) cat = 'family';
+  return { ...c, target, cat };
+}
+const catCounts = list => { const n = {}; for (const c of list) n[c.cat] = (n[c.cat] || 0) + 1; return n; };
+
+// Branch out: each category grows one branch, with every entry its own circle on it
+function branch(key, only = null) {
   if (!resolve(key)) return;
-  const fresh = freshConnections(key);
-  if (!fresh.length) { T.nodes[key].exp = true; T.nodes[key].partial = false; return statusInfo(key, 'No other people or places from this entry are left to add.'); }
-  if (fresh.length > BRANCH_LIMIT) return statusFocus(key, fresh);
-  const added = addConnections(key, connections(key));
-  T.nodes[key].partial = false;
+  const fresh = freshConnections(key).map(c => categorize(key, c));
+  const want = fresh.filter(c => !only || only.includes(c.cat));
+  if (!want.length) { T.nodes[key].exp = true; T.nodes[key].partial = false; return statusInfo(key, 'Nothing left to add from this entry.'); }
+  const born = [];
+  let added = 0;
+  for (const cat of CATS.map(c => c.id)) {
+    const items = want.filter(c => c.cat === cat);
+    if (!items.length) continue;
+    const hub = 'C|' + key + '|' + cat;
+    if (!T.nodes[hub]) { T.nodes[hub] = { par: key, cat, exp: true }; born.push(hub); }
+    added += addConnections(hub, items, key, true);
+  }
+  T.nodes[key].exp = true;
+  T.nodes[key].partial = want.length < fresh.length;
+  const newOnes = Object.keys(T.nodes).filter(k => T.nodes[k]._born);
+  newOnes.forEach(k => delete T.nodes[k]._born);
+  graph.relayout(born.concat(newOnes));
   graph.select(key, crossLinksOf(key));
   setTimeout(() => graph.focus(key), 60);
-  const moreLeft = T.nodes['M|' + key]?.rest?.length || 0;
-  statusInfo(key, `Branched out to ${added} connection${added === 1 ? '' : 's'}${moreLeft ? `. ${moreLeft} more are waiting in the “+${moreLeft}” circle.` : '.'}`);
+  statusInfo(key, `Branched out to ${added} ${added === 1 ? 'entry' : 'entries'}${only ? ' in ' + only.map(c => CAT[c].label).join(', ') : ''}.`);
   autosave();
 }
 
 function tapMore(moreKey) {
   const parentKey = T.nodes[moreKey].par;
   const rest = T.nodes[moreKey].rest || [];
-  const shown = rest.slice(0, BATCH), left = rest.slice(BATCH);
+  const per = isCat(parentKey) ? HUB_BATCH : BATCH;
+  const shown = rest.slice(0, per), left = rest.slice(per);
   delete T.nodes[moreKey];
   const ctx = T.nodes[moreKey]?.ctx || parentKey;
   for (const k of shown) if (!T.nodes[k]) { T.nodes[k] = { par: parentKey, exp: false }; const rel = kinship(ctx, k); if (rel) T.nodes[k].rel = rel; }
@@ -518,9 +565,14 @@ function tapMore(moreKey) {
   autosave();
 }
 
-function tapEdge(a, b) {
+function tapEdge(a0, b0) {
+  // the line from a node to its category branch just opens that branch
+  if (isCat(b0) && T.nodes[b0]?.par === a0) return select(b0);
+  if (isCat(a0) && T.nodes[a0]?.par === b0) return select(a0);
+  const a = isCat(a0) ? T.nodes[a0].par : a0, b = isCat(b0) ? T.nodes[b0].par : b0;
+  if (a === b) return;
   T.sel = null;
-  graph.selectEdge(a, b);
+  graph.selectEdge(a0, b0);
   graph.focusEdge(a, b);
   renderEdgePanel(a, b);
   status(`<b>${esc(nodeLabel(a))}</b> <span class="conn-arrow">⟷</span> <b>${esc(nodeLabel(b))}</b><div class="q">The Insight panel shows how these two are connected.</div><div class="acts">${readBtn('Read connection')}<button class="btn small" data-open-node="${esc(a)}">Open ${esc(nodeLabel(a))}</button><button class="btn small" data-open-node="${esc(b)}">Open ${esc(nodeLabel(b))}</button></div>`);
@@ -537,15 +589,15 @@ function statusInfo(key, extra = '') {
   const r = resolve(key);
   const s = r && sub(r);
   const n = T.nodes[key];
-  const fresh = r ? freshConnections(key) : [];
-  const ppl = fresh.filter(c => c.type === 'person').length, plc = fresh.filter(c => c.type === 'place').length;
+  const fresh = r ? freshConnections(key).map(c => categorize(key, c)) : [];
+  const counts = catCounts(fresh);
+  const chips = CATS.filter(c => counts[c.id]).map(c => `<button class="btn small chip-cat" data-focus="${c.id}"><span class="cdot ${c.id}"></span>${esc(c.label)} ${counts[c.id]}</button>`).join('');
   const famNote = n?.rel ? `<span class="fam-tag">Family · ${esc(n.rel)}</span>` : '';
   const guessNote = n?.auto === 'guess' && r ? `<div class="st-note">Best match: ${esc(nodeLabel(realParent(key) || T.root))} doesn’t say which ${esc(displayName(entry(r)))} this is.</div>` : '';
   // one compact row: branch out / people / places, then a "something specific" search
   const tools = r ? `<div class="acts">
       ${fresh.length ? `<button class="btn small primary" data-act="branch">Branch out · ${fresh.length}</button>` : ''}
-      ${ppl ? `<button class="btn small" data-focus="person">People ${ppl}</button>` : ''}
-      ${plc ? `<button class="btn small" data-focus="place">Places ${plc}</button>` : ''}
+      ${chips}
       <form class="spec" data-form="spec"><input type="text" id="specQ" placeholder="Find: family, sons, home, war…" aria-label="Find something specific connected to ${esc(nodeLabel(key))}"><button class="btn small" type="submit">Find</button></form>
       ${readBtn()}
       ${n?.auto && options(keyName(key)).length > 1 ? `<button class="btn small ghost" data-act="other">Different ${esc(displayName(entry(r)))}?</button>` : ''}
@@ -596,13 +648,7 @@ $('status').addEventListener('click', ev => {
   else if (b.dataset.act === 'other') statusPicker(key, keyName(key));
   else if (b.dataset.act === 'unmove') { graph.resetOffsets(key); setTimeout(() => graph.focus(key), 60); statusInfo(key); }
   else if (b.dataset.openNode) select(b.dataset.openNode);
-  else if (b.dataset.focus) {
-    const list = connections(key).filter(c => c.type === b.dataset.focus);
-    const added = addConnections(key, list);
-    T.nodes[key].partial = true;
-    graph.select(key, crossLinksOf(key)); setTimeout(() => graph.focus(key), 60);
-    statusInfo(key, `Showing ${added} ${b.dataset.focus === 'person' ? 'people' : 'places'}. Branch out again to choose another focus.`);
-  } else if (b.dataset.resolve) {
+  else if (b.dataset.focus) branch(key, [b.dataset.focus]); else if (b.dataset.resolve) {
     const nk = specKey(b.dataset.resolve.split('.').map(Number));
     if (nk !== key) replaceKey(key, nk);
     if (T.nodes[nk]) delete T.nodes[nk].auto;
@@ -637,6 +683,14 @@ function searchBranch(key, raw) {
   T.nodes[qk].exp = true;
   select(qk);
   autosave();
+}
+
+function statusHub(hk) {
+  const h = T.nodes[hk], par = h.par;
+  const kids = childrenOf(hk).filter(k => !k.startsWith('M|'));
+  const more = (T.nodes['M|' + hk]?.rest || []).length;
+  status(`<div class="st-head"><b>${esc(CAT[h.cat]?.label || 'Group')}</b><span class="st-desc">of ${esc(nodeLabel(par))} · ${kids.length + more} ${kids.length + more === 1 ? 'entry' : 'entries'}${more ? ` (${more} in the “+${more}” circle)` : ''}</span></div>
+    <div class="acts">${readBtn('List them')}<button class="btn small ghost" data-act="prune">Remove this branch</button><button class="btn small ghost" data-open-node="${esc(par)}">Back to ${esc(nodeLabel(par))}</button></div>`);
 }
 
 function statusQuery(qk) {
@@ -707,6 +761,9 @@ function fadePanel(html) {
 
 // how two nodes are connected: passages in each entry that mention the other
 function renderEdgePanel(a, b) {
+  if (isCat(a)) a = T.nodes[a].par;
+  if (isCat(b)) b = T.nodes[b].par;
+  if (a === b) return renderHubPanel(T.sel && isCat(T.sel) ? T.sel : a);
   if (isQuery(a)) return renderQueryPanel(a, b);
   if (isQuery(b)) return renderQueryPanel(b, a);
   const sides = [[a, b], [b, a]];
@@ -735,6 +792,22 @@ function renderEdgePanel(a, b) {
   if (!total) h += `<p class="hint">Neither entry names the other directly. They may be linked through a shared name or a cross-reference.</p>`;
   h += `<div class="row wrap" style="margin-top:14px"><button class="btn small" data-open-node="${esc(a)}">Open ${esc(nameA)}</button><button class="btn small" data-open-node="${esc(b)}">Open ${esc(nameB)}</button></div>`;
   fadePanel(h);
+  $('panelBody').scrollTop = 0;
+}
+
+// a category branch: its entries with a one-line description, and the passage that links each one
+function renderHubPanel(hk) {
+  const h = T.nodes[hk], par = h.par, pr = resolve(par);
+  const kids = childrenOf(hk).filter(k => !k.startsWith('M|'));
+  let html = `<p class="ip-name">${esc(CAT[h.cat]?.label || 'Group')}</p><p class="ip-sub">connected to ${esc(nodeLabel(par))} · ${kids.length} shown</p>`;
+  for (const k of kids) {
+    const r = resolve(k); const s = r && sub(r);
+    const rel = T.nodes[k]?.rel;
+    html += `<div class="mcard"><div class="mh"><span class="mt">${esc(nodeLabel(k))}${rel ? ` <span class="fam-tag">${esc(rel)}</span>` : ''}</span><button class="link" data-open-node="${esc(k)}">Open</button></div>${s ? `<p>${esc(s.desc)}</p>` : ''}`;
+    if (pr) { const p = parasMentioning(pr, keyName(k))[0]; if (p) { const name = nodeLabel(k).replace(/\s+\d.*$/, ''); const sent = sentencesOf(p.t).find(x => nameRe(name).test(x) || x.toLowerCase().includes(keyName(k))) || ''; if (sent) html += `<p class="link-sent">${highlight(sent, [name, keyName(k)], '')}</p><div class="cite">${citeOf(entry(pr), sub(pr), p)}</div>`; } }
+    html += `</div>`;
+  }
+  fadePanel(html);
   $('panelBody').scrollTop = 0;
 }
 
@@ -777,6 +850,7 @@ function drawPanel(animate = false) {
   const { key, term } = panelState;
   const put = html => animate ? fadePanel(html) : ($('panelBody').innerHTML = html);
   if (isQuery(key)) return renderQueryPanel(key);
+  if (isCat(key)) return renderHubPanel(key);
   if (key.startsWith('G|')) {
     const k = key.slice(2);
     const o = options(k);
@@ -956,7 +1030,7 @@ async function importPdfs(files, progEl) {
     const ix = buildIndex(vols.map(v => ({ vol: v.vol, entries: v.entries })));
     const src = { format: INDEX_FORMAT, vols, importedAt: Date.now() };
     await DB.set('source', src);
-    const stored = { mentions: ix.mentions, links: ix.links, names: ix.names, aliases: ix.aliases };
+    const stored = { mentions: ix.mentions, links: ix.links, names: ix.names, aliases: ix.aliases, df: ix.df };
     await DB.set('index', stored);
     SRC = src; IX = prepareIndex(SRC, stored);
     progEl.innerHTML = '';
