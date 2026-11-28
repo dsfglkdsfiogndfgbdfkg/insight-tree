@@ -246,8 +246,12 @@ export function createGraph(canvas, opts) {
     ctx.restore();
     const order = [...disp.keys()].sort((a, b) => (a === sel) - (b === sel));
     for (const k of order) drawNode(k, grow.get(k), now);
-    for (const k of order) drawLabel(k, grow.get(k));
+    // labels: the important ones first; a label that would sit on top of another waits until you zoom in
+    const pri = k => k === sel ? 0 : k === T.root ? 1 : (selEdge && selEdge.includes(k)) || k === hover ? 2 : k.startsWith('C|') || k.startsWith('Q|') ? 3 : 4;
+    placed = [];
+    for (const k of [...order].sort((a, b) => pri(a) - pri(b))) drawLabel(k, grow.get(k));
   }
+  let placed = [];
 
   // a flat leaf with a white midrib and side veins, pointing away from its parent
   function leafPath(x, y, L, Wd, ang) {
@@ -330,6 +334,13 @@ export function createGraph(canvas, opts) {
       ctx.strokeStyle = PALETTE.accent; ctx.lineWidth = 2.2;
       ctx.beginPath(); ctx.arc(x, y, pr, 0, TAU); ctx.stroke();
     }
+    if (f.pin && g >= 1) {
+      // a small map pin: this place is on the Good Land maps
+      const ps = Math.max(5, 6.5 * Math.min(cam.z, 1.1)), px = x - L - ps * 0.9, py = y - ps * 0.6;
+      ctx.fillStyle = PALETTE.accent; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(px, py + ps * 1.5); ctx.arc(px, py, ps, Math.PI * 0.8, Math.PI * 0.2); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(px, py, ps * 0.38, 0, TAU); ctx.fill();
+    }
     if (f.avail && g >= 1) {
       const bx = x + L * 0.75, by = y - L * 0.75, bs = Math.max(8.5, 10.5 * Math.min(cam.z, 1.1));
       const txt = '+' + f.avail;
@@ -358,6 +369,9 @@ export function createGraph(canvas, opts) {
     if ('letterSpacing' in ctx) ctx.letterSpacing = `${(size * 0.06).toFixed(1)}px`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
     const ly = y + r + 6;
+    const tw = ctx.measureText(text).width, box = [x - tw / 2 - 2, ly - 1, x + tw / 2 + 2, ly + size + 2];
+    if (!important && placed.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) { ctx.restore(); return; }
+    placed.push(box);
     ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(242,242,242,0.95)'; ctx.lineWidth = 5;
     ctx.strokeText(text, x, ly);
     ctx.fillStyle = k === sel ? PALETTE.accent : col.ink;

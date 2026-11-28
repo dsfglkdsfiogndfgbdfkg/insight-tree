@@ -44,6 +44,7 @@
         <span class="plus-core"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span>
       </button>
       <p class="muted">New search</p>
+      <button id="btnMaps" class="btn maps-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/></svg>Good Land maps</button>
     </div>
     <div class="home-list">
       <h2 class="label">Saved trees</h2>
@@ -88,6 +89,8 @@
         <div class="lg-row"><span class="lg-badge">+12</span>Connections not branched out yet</div>
         <div class="lg-row"><span class="lg-orb more">+8</span>More on this branch: tap to add</div>
         <div class="lg-row"><span class="lg-orb query"></span>Search branch (Find)</div>
+        <div class="lg-row"><span class="lg-pin"></span>On the Good Land maps: tap Map</div>
+        <div class="lg-row"><span class="lg-orb place hubdot"></span>Closed branch: tap to open (number = entries inside)</div>
         <div class="lg-row"><span class="lg-line solid"></span>Branch: tap to see how they connect</div>
         <div class="lg-row"><span class="lg-line dotted"></span>Also mentioned with the selected entry</div>
         <div class="lg-row"><span class="lg-orb missing dashed"></span>Not found in the loaded printing</div>
@@ -111,6 +114,31 @@
     </aside>
   </section>
 
+  <!-- Good Land maps -->
+  <section id="vMap" class="view tree-view" hidden>
+    <div class="tree-main">
+      <div id="mapStage" class="map-stage"><canvas id="atlasCanvas" aria-label="Good Land atlas"></canvas></div>
+      <div class="map-top glass">
+        <input id="mapSearch" type="search" placeholder="Search the atlas" aria-label="Search places on the maps" autocomplete="off">
+        <select id="mapSelect" aria-label="Choose a map"></select>
+        <button id="btnOrig" class="btn small" title="Show the book’s map underneath" hidden><svg viewBox="0 0 24 24" aria-hidden="true" class="ico"><path d="M4 5h16v14H4zM4 15l5-5 4 4 3-3 4 4"/></svg>Book map</button>
+        <button id="btnMeasure" class="btn small" title="Measure a trip"><svg viewBox="0 0 24 24" aria-hidden="true" class="ico"><path d="M3 17 17 3l4 4L7 21zM7 13l2 2M10 10l2 2M13 7l2 2"/></svg>Measure</button>
+      </div>
+      <div id="mapResults" class="map-results glass" hidden></div>
+      <div class="zoom-ctrls glass">
+        <button id="mzIn" class="icon-btn small" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></svg></button>
+        <button id="mzOut" class="icon-btn small" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
+        <button id="mzFit" class="icon-btn small" aria-label="Whole map"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      </div>
+      <div id="mapStatus" class="status glass map-status" aria-live="polite"></div>
+    </div>
+    <aside id="mapPanel" class="panel glass" aria-label="Map details">
+      <div class="panel-head"><span class="panel-title">See the Good Land</span>
+        <button id="btnMapPanelClose" class="icon-btn small" aria-label="Close panel"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+      <div id="mapPanelBody" class="panel-body"></div>
+    </aside>
+  </section>
+
   <!-- Settings -->
   <section id="vSettings" class="view" hidden>
     <div class="pad narrow">
@@ -122,6 +150,15 @@
       </label>
       <p class="hint">Choose one or both volumes (it-1 and it-2). Loading a newer printing replaces the old one. Your saved trees are kept.</p>
       <div id="importProgress"></div>
+
+      <h2 class="label">Good Land maps</h2>
+      <div id="glInfo" class="card"></div>
+      <label class="btn primary file-btn">
+        Load “See the Good Land” EPUB
+        <input id="fileGl" type="file" accept=".epub,application/epub+zip" hidden>
+      </label>
+      <p class="hint">The maps are read from your own copy and kept on this device, the same as Insight.</p>
+      <div id="glProgress"></div>
 
       <h2 class="label">Saved trees</h2>
       <div class="row wrap">

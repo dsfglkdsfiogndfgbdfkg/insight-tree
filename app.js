@@ -1,8 +1,10 @@
 // Insight Research Tree — app
 import { parseVolume, buildIndex, extractRefs, refChapter, nameKey, titleToName, INDEX_FORMAT } from './parser.js';
 import { createGraph, startBackdrop } from './graph.js';
+import { importGoodLand, buildLookup, matchPlaces, bestRef, mapForPage } from './goodland.js';
+import { createMapView } from './mapui.js';
 
-const APP_VERSION = '0.8';
+const APP_VERSION = '1.0';
 const BRANCH_LIMIT = 16;   // ask to focus when an entry has more new connections than this
 const HUB_BATCH = 12;      // entries shown on a category branch before "+N more"
 const BATCH = 30;          // connections shown per batch ("+N more" for the rest)
@@ -54,6 +56,14 @@ function prepareIndex(src, ix) {
     const target = si >= 0 ? [[ti, si]] : entries[ti].subs.map((_, j) => [ti, j]);
     ix.byName.set(k, target);
   }
+  // "Jesus" in a passage may mean JESUS CHRIST: a person's first name also points to the full-name entry
+  entries.forEach((e, ei) => e.subs.forEach((s, si) => {
+    if (s.type !== 'person') return;
+    const parts = nameKey(e.name).split(' ');
+    if (parts.length < 2 || parts[0].length < 3 || /^(the|son|sons|house)$/.test(parts[0])) return;
+    const list = ix.byName.get(parts[0]);
+    if (list && !list.some(([a, b]) => a === ei && b === si)) list.push([ei, si]);
+  }));
   ix.searchList = [...ix.byName.keys()].sort();
   return ix;
 }
@@ -70,6 +80,38 @@ const CATS = [
   { id: 'time', label: 'Time & festivals' }, { id: 'teachings', label: 'Teachings & topics' },
 ];
 const CAT = Object.fromEntries(CATS.map(c => [c.id, c]));
+// sub-groups inside each category: [id, label, test on the entry's description]
+const SUBS = {
+  family: [['children', 'Children & descendants'], ['spouse', 'Spouses'], ['parents', 'Parents & ancestors'], ['siblings', 'Brothers & sisters'], ['inlaws', 'In-laws'], ['relatives', 'Other relatives']],
+  person: [['rulers', 'Kings & rulers', /\b(king|queen|pharaoh|emperor|governor|ruler|prince|princess|chieftain|sheik|tetrarch|proconsul|judge)\b/i],
+    ['prophets', 'Prophets', /\b(prophet|prophetess|seer)\b/i], ['priests', 'Priests & Levites', /\b(priest|priests|levite|levites)\b/i],
+    ['apostles', 'Apostles & disciples', /\b(apostle|disciple|christian|evangelizer)\b/i],
+    ['officials', 'Warriors & officials', /\b(warrior|mighty man|commander|captain|official|servant|scribe|steward|counselor|army chief)\b/i], ['others', 'Others']],
+  place: [['cities', 'Cities & towns', /\b(city|cities|town|village|site|fortress|stronghold|capital|seaport|port)\b/i],
+    ['regions', 'Regions & lands', /\b(land|region|territory|district|country|kingdom|province|empire|domain)\b/i],
+    ['mountains', 'Mountains & hills', /\b(mountain|mount|hill|hills|ridge|range)\b/i],
+    ['waters', 'Rivers, seas & springs', /\b(river|sea|lake|spring|well|pool|torrent|wadi|brook|stream|waters)\b/i],
+    ['wilds', 'Valleys & wildernesses', /\b(valley|plain|wilderness|desert)\b/i], ['otherplaces', 'Other places']],
+  peoples: [['tribes', 'Tribes of Israel', /\btribe of israel|\btribe that|\bisraelite tribe|\btribe descended from (?:the )?(?:son|sons) of jacob/i], ['nations', 'Nations & peoples']],
+  things: [['animals', 'Animals', /\b(animal|bird|beast|insect|fish|reptile|serpent|snake|lizard|livestock|creature)\b/i],
+    ['plants', 'Plants & food', /\b(plant|tree|herb|shrub|bush|flower|grain|cereal|crop|vine|fruit|nut|reed|grass|food|bread|wine|oil|spice|honey|milk|cake)\b/i],
+    ['materials', 'Materials & gems', /\b(stone|gem|jewel|metal|mineral|wood|timber|cloth|fabric|linen|wool|leather|dye|color|resin|gum|salt|perfume|ointment|incense)\b/i],
+    ['measures', 'Measures & money', /\b(measure|unit|weight|coin|money|currency)\b/i],
+    ['objects', 'Objects & buildings', /./]],
+  time: [['months', 'Months', /\bmonth\b/i], ['festivals', 'Festivals', /\b(festival|feast|passover|pentecost|sabbath|jubilee|atonement)\b/i], ['othertime', 'Other times']],
+  teachings: [['laws', 'Customs & laws', /\b(custom|law|laws|practice|ceremony|rite|marriage|vow|covenant|legal|inheritance)\b/i],
+    ['worship', 'Worship', /\b(worship|god|gods|sacrifice|offering|temple|prayer|idol|holy|sacred)\b/i],
+    ['conduct', 'Qualities & conduct', /\b(quality|conduct|virtue|attitude|disposition|love|kindness|pride|sin|righteous|wicked|faith|humility|loyal|integrity|anger|fear)\b/i],
+    ['roles', 'Offices & roles', /\b(office|position|title|overseer|older man|elder|ruler|servant)\b/i], ['othertopics', 'Other topics']],
+};
+function subOf(cat, target, rel) {
+  const list = SUBS[cat]; if (!list) return null;
+  if (cat === 'family') return kinCategory(rel || 'relative');
+  const r = resolve(target); const d = r ? (sub(r).desc || '') + ' ' + entry(r).title : '';
+  for (const [id, , re] of list) if (!re || re.test(d)) return id;
+  return list[list.length - 1][0];
+}
+const subLabel = (cat, id) => (SUBS[cat] || []).find(s => s[0] === id)?.[1] || id;
 function nameType(k) {
   const c = {};
   for (const o of options(k)) { const t = sub(o).type; c[t] = (c[t] || 0) + 1; }
@@ -103,7 +145,7 @@ const realParent = k => { let p = T?.nodes[k]?.par; while (p && isHub(p)) p = T.
 function nodeLabel(key) {
   if (key.startsWith('M|')) return '';
   if (isQuery(key)) return '“' + (T?.nodes[key]?.query || key.split('|').pop()) + '”';
-  if (isCat(key)) return CAT[T?.nodes[key]?.cat || key.split('|').pop()]?.label || 'Group';
+  if (isCat(key)) { const n = T?.nodes[key]; if (n?.subcat) return subLabel(n.cat, n.subcat); return CAT[n?.cat || key.split('|').pop()]?.label || 'Group'; }
   const r = resolve(key);
   if (r) { const e = entry(r), s = sub(r); return displayName(e) + (s.n ? ' ' + s.n.replace(/\s/g, '') : ''); }
   if (key.startsWith('G|')) { const o = options(key.slice(2))[0]; return o ? displayName(entry(o)) : key.slice(2); }
@@ -149,7 +191,7 @@ function resolveName(k, parentKey) {
 const parasMentioning = (r, k) => { const out = []; const m = IX.mentions[k] || []; for (const [ei, si, pi] of m) if (ei === r[0] && si === r[1]) out.push(sub(r).paras[pi]); return out; };
 
 // ---------------------------------------------------------------- views
-const VIEWS = ['vHome', 'vSearch', 'vTree', 'vSettings', 'vWelcome'];
+const VIEWS = ['vHome', 'vSearch', 'vTree', 'vSettings', 'vWelcome', 'vMap'];
 let view = 'vHome', prevView = 'vHome';
 function show(v) {
   if (v !== view) prevView = view;
@@ -157,16 +199,20 @@ function show(v) {
   VIEWS.forEach(x => ($(x).hidden = x !== v));
   $('btnBack').hidden = v === 'vHome' || v === 'vWelcome';
   $('btnSave').hidden = v !== 'vTree';
-  $('btnPanel').hidden = v !== 'vTree' || wide();
+  $('btnPanel').hidden = (v !== 'vTree' && v !== 'vMap') || wide();
   $('btnSettings').hidden = v === 'vSettings';
   if (v === 'vHome') { $('title').textContent = 'Insight Research Tree'; renderSaved(); }
   if (v === 'vSearch') $('title').textContent = 'New search';
-  if (v === 'vSettings') { $('title').textContent = 'Settings'; renderSource(); }
+  if (v === 'vSettings') { $('title').textContent = 'Settings'; renderSource(); renderGl(); }
   if (v === 'vWelcome') $('title').textContent = 'Insight Research Tree';
+  if (v === 'vMap') { $('title').textContent = 'See the Good Land'; setTimeout(() => mapView.start(), 30); }
   if (v !== 'vTree') $('panel').classList.remove('open');
+  if (v !== 'vMap') $('mapPanel').classList.remove('open');
   graph?.setRunning(v === 'vTree');
 }
 $('btnBack').onclick = () => {
+  if (view === 'vMap' && prevView === 'vTree' && T) return show('vTree');
+  if (view === 'vSettings' && prevView === 'vMap' && GL) return show('vMap');
   if (view === 'vSettings' && !SRC) return show('vWelcome');
   if (view === 'vSettings' && prevView === 'vTree' && T) return show('vTree');
   show('vHome');
@@ -248,7 +294,8 @@ function kinship(parentKey, childKey) {
   const pr = resolve(parentKey), cr = resolve(childKey);
   if (!pr || !cr || sub(pr).type !== 'person' || sub(cr).type !== 'person') return null;
   if (isGroup(sub(pr)) || isGroup(sub(cr))) return null;
-  const C = reEsc(displayName(entry(cr))), P = reEsc(displayName(entry(pr)));
+  const variants = r => { const n = displayName(entry(r)); const f = n.split(' ')[0]; return f !== n && f.length > 2 && !/^(The|Son|House)$/.test(f) ? `(?:${reEsc(n)}|${reEsc(f)})` : reEsc(n); };
+  const C = variants(cr), P = variants(pr);
   // "her" only points back to a woman, "his" to a man
   const female = /\b(woman|wife|daughter|mother|sister|widow|prostitute|harlot|queen|princess|prophetess|moabitess|jewess|she|her)\b/i.test(sub(pr).desc || '');
   const POS = `(?:${female ? 'her' : 'his'}|${P}’s|${P}'s)`;
@@ -257,20 +304,31 @@ function kinship(parentKey, childKey) {
   const tests = [
     // most reliable first: what each entry's opening line says ("Mother-in-law of Ruth")
     // (skip "…Mahlon the husband of Ruth": there the kinship belongs to Mahlon)
-    { re: R(`\\b(${KIN_ALT})\\s+of\\s+${P}\\b`), where: 'cdesc', dir: 1, owner: true },
-    { re: R(`\\b(${KIN_ALT})\\s+of\\s+${C}\\b`), where: 'pdesc', dir: -1, owner: true },
+    // "son of David’s sister Zeruiah" is a nephew, not a son
+    { re: R(`\\b(?:sons?|daughters?)\\s+of\\s+${P}(?:’s|'s)\\s+(?:half\\s+)?(?:sister|brother)\\b`), where: 'cdesc', dir: 1, fixed: 'nephew' },
+    { re: R(`\\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|youngest|eldest|oldest|one|last)\\s+of\\s+${P}(?:’s|'s)\\s+(?:[\\w-]+\\s+){0,2}?(sons|daughters|wives|brothers|sisters)\\b`), where: 'cdesc', dir: 1, plural: true },
+    { re: R(`(?<!\\bof\\s)\\b${P}(?:’s|'s)\\s+(?:(?!(?:sons?|daughters?|child|by|his|her|of)\\b)[a-z]+\\s+){0,4}?(wife|husband|concubine)\\b`), where: 'cdesc', dir: 1 },
+    { re: R(`\\b(sons?|daughters?|children)\\s+born\\s+to\\s+${P}\\b`), where: 'cdesc', dir: 1, plural: true },
+    { re: R(`^(?:(?:The|A|An|King|Queen)\\s+)*${P}(?:’s|'s)\\s+(?:[a-z]+\\s+)?(${KIN_ALT})(?![-\\w])`), where: 'cdesc', dir: 1 },
+    { re: R(`\\b(?:later\\s+|then\\s+)?married\\s+to\\s+${P}\\b`), where: 'c', dir: 1, fixed: 'spouse', subject: true },
+    { re: R(`\\b(${KIN_ALT})\\s+of\\s+(?:King\\s+|Queen\\s+)?${P}\\b(?![’']s)`), where: 'cdesc', dir: 1, owner: true },
+    { re: R(`\\b(${KIN_ALT})\\s+of\\s+${C}\\b(?![’']s)`), where: 'pdesc', dir: -1, owner: true },
     { re: R(`\\b(married|wife of|husband of|widow of)\\s+${C}\\b`), where: 'pdesc', dir: 1, fixed: 'spouse', owner: true },
     { re: R(`\\b(married|wife of|husband of|widow of)\\s+${P}\\b`), where: 'cdesc', dir: 1, fixed: 'spouse', owner: true },
     // "Boaz … married Ruth", "Ruth … married Mahlon"
     // (case-sensitive, and no other name may sit between the two)
-    { re: new RegExp(`\\b${P}\\b(?:(?![A-Z][a-z])[^.;]){0,70}?\\b(?:married|marries|marry|took as (?:his|her) (?:wife|husband))\\s+${C}\\b`), where: 'p', dir: 1, fixed: 'spouse' },
-    { re: new RegExp(`\\b${C}\\b(?:(?![A-Z][a-z])[^.;]){0,70}?\\b(?:married|marries|marry)\\s+${P}\\b`), where: 'pc', dir: 1, fixed: 'spouse' },
+    { re: new RegExp(`\\b${P}\\b(?:(?![A-Z][a-z])(?!\\b(?:she|he|his|her|widow|wife|husband)\\b)[^.;]){0,70}?\\b(?:married|marries|marry|took as (?:his|her) (?:wife|husband))\\s+${C}\\b`), where: 'p', dir: 1, fixed: 'spouse' },
+    { re: new RegExp(`\\b${C}\\b(?:(?![A-Z][a-z])(?!\\b(?:she|he|his|her|widow|wife|husband)\\b)[^.;]){0,70}?\\b(?:married|marries|marry)\\s+${P}\\b`), where: 'pc', dir: 1, fixed: 'spouse' },
+    { re: new RegExp(`\\b${C}\\b(?:(?![A-Z][a-z])[^.;]){0,40}?\\bbecame\\s+(?:the\\s+)?(?:wife|husband)\\s+of\\s+${P}\\b`), where: 'pc', dir: 1, fixed: 'spouse' },
+    { re: new RegExp(`\\b${C}\\b(?:(?![A-Z][a-z])[^.;]){0,40}?\\bbecame\\s+${P}(?:’s|'s)\\s+(?:wife|husband)\\b`), where: 'pc', dir: 1, fixed: 'spouse' },
+    { re: new RegExp(`\\b${C}\\b(?:(?![A-Z][a-z])[^.;]){0,30}?\\bbecame\\s+(?:his|her)\\s+(?:wife|husband)\\b`), where: 'p', dir: 1, fixed: 'spouse' },
     // then tight phrasings inside the parent's entry
     { re: R(`\\b${POS}\\s+(?:[a-z]+\\s+)?(${KIN_ALT})(?![-\\w]),?\\s+${C}\\b`), where: 'p', dir: 1 },
     { re: R(`\\b${C},\\s+${POS}\\s+(${KIN_ALT})${END}`), where: 'p', dir: 1 },
-    { re: R(`\\b${C}(?:’s|'s)\\s+(${KIN_ALT})(?![-\\w])`), where: 'p', dir: -1 },
-    // and inside the child's entry
-    { re: R(`\\b${P}(?:’s|'s)\\s+(${KIN_ALT})(?![-\\w])`), where: 'c', dir: 1 },
+    { re: R(`\\b${C}(?:’s|'s)\\s+(${KIN_ALT})(?![-\\w]),?\\s+${P}\\b`), where: 'p', dir: -1 },
+    // and inside the child's entry ("David’s son Solomon", "Solomon, David’s son")
+    { re: R(`\\b${P}(?:’s|'s)\\s+(?:[a-z]+\\s+)?(${KIN_ALT})(?![-\\w]),?\\s+${C}\\b`), where: 'c', dir: 1 },
+    { re: R(`\\b${C},\\s+${P}(?:’s|'s)\\s+(${KIN_ALT})${END}`), where: 'c', dir: 1 },
   ];
   const texts = {
     p: parasMentioning(pr, keyName(childKey)).map(p => p.t),
@@ -280,21 +338,41 @@ function kinship(parentKey, childKey) {
   };
   texts.pc = [...texts.p, ...texts.c];
   const pName = displayName(entry(pr));
+  const cFemale = /\b(woman|wife|daughter|mother|sister|widow|prostitute|harlot|queen|princess|prophetess|moabitess|jewess|she|her)\b/i.test(sub(cr).desc || '');
+  const inverse = w => {
+    if (/^(ancestor|ancestors|ancestress|forefather|forefathers|progenitor)$/.test(w)) return 'descendant';
+    if (/^(descendant|descendants|grandson|grandsons|granddaughter|offspring)$/.test(w)) return /grand/.test(w) ? (cFemale ? 'grandmother' : 'grandfather') : 'ancestor';
+    const c = kinCategory(w);
+    return { children: cFemale ? 'mother' : 'father', parents: cFemale ? 'daughter' : 'son', spouse: cFemale ? 'wife' : 'husband', siblings: cFemale ? 'sister' : 'brother' }[c] || INVERSE[c];
+  };
+  const found = [];
+  const pick = () => { const f = found.find(f => kinCategory(f) === 'spouse') || found[0] || null; return f === 'spouse' ? (cFemale ? 'wife' : 'husband') : f; };
   for (const t of tests) for (const text of texts[t.where]) {
     const m = text.match(t.re); if (!m) continue;
     // "…Mahlon the husband of Ruth": a name right before the kinship word owns it
-    if (t.owner && /\b[A-Z][a-z]+,?\s(?:the\s)?$/.test(text.slice(0, m.index)) && m.index > 0) continue;
+    if (t.owner && m.index > 0) {
+      const w = (text.slice(0, m.index).match(/\b([A-Z][a-z]+(?:-[a-z]+)?),?\s(?:the\s)?$/) || [])[1];
+      const own = displayName(entry(t.where === 'cdesc' ? cr : pr)).split(' ');
+      if (w && !own.includes(w) && (IX.byName.get(nameKey(w)) || []).some(o => sub(o).type === 'person')) continue;
+    }
     // "her"/"his" must point back to the parent: no other name may stand between them in the sentence
     if (t.where === 'p' && !t.fixed && /^(?:his|her)\b/i.test(m[0].replace(/^\W+/, '')) ) {
       const before = text.slice(0, m.index); const sent = before.slice(Math.max(before.lastIndexOf('. '), before.lastIndexOf('; ')) + 1);
       const names = (sent.match(/\b[A-Z][a-z]+\b/g) || []).filter(w => !/^(The|A|An|In|On|At|When|After|Then|While|But|And|As|With|So|Later|This|That|However|Since|Because|Although|Her|His|She|He)$/.test(w));
-      if (names.length && names[names.length - 1] !== pName) continue;
+      if (names.length && names[names.length - 1] !== pName && names[names.length - 1] !== pName.split(' ')[0]) continue;
     }
-    if (t.fixed) return t.fixed;
-    const w = m[1].toLowerCase().replace(/\s+/g, ' ');
-    return t.dir > 0 ? w : INVERSE[kinCategory(w)];
+    // "…later married to David": the sentence must be about the child, with no other name before it
+    if (t.subject) {
+      const before = text.slice(0, m.index); const sent = before.slice(Math.max(before.lastIndexOf('. '), before.lastIndexOf('; ')) + 1);
+      if (/\b(she|he|his|her|widow|wife|daughter|son)\b/i.test(sent) || (sent.match(/\b[A-Z][a-z]+\b/g) || []).some(w => !displayName(entry(cr)).split(' ').includes(w) && !/^(The|First|Later|Then|After|She|He)$/.test(w))) continue;
+    }
+    if (t.fixed) { found.push(t.fixed === 'nephew' && /^\W*(?:a\s+|the\s+)?daughter/i.test(sub(cr).desc || '') ? 'niece' : t.fixed); break; }
+    let w = m[1].toLowerCase().replace(/\s+/g, ' ');
+    if (t.plural) w = { sons: 'son', daughters: 'daughter', wives: 'wife', brothers: 'brother', sisters: 'sister', children: 'child' }[w] || w;
+    found.push(t.dir > 0 ? w : inverse(w));
+    break;
   }
-  return null;
+  return pick();
 }
 
 // Concepts the "something specific" search understands, beyond the literal word
@@ -386,13 +464,14 @@ function nodeFlags(key) {
   if (isQuery(key)) return { query: true };
   if (isCat(key)) {
     const p = T.nodes[key].pending;
-    return { hub: true, closed: !!p, count: p ? p.length : childrenOf(key).filter(k => !k.startsWith('M|')).length + ((T.nodes['M|' + key]?.rest || []).length) };
+    return { hub: true, sub: !!T.nodes[key].subcat, closed: !!p, count: p ? p.length : hubEntries(key).length + ((T.nodes['M|' + key]?.rest || []).length) };
   }
   const f = {};
   if (T.nodes[key]?.rel) f.family = true;
   if (key.startsWith('G|')) f.group = true;
   else if (!resolve(key)) f.missing = true;
   else if (!T.nodes[key]?.exp || T.nodes[key]?.partial) f.avail = freshConnections(key).length || 0;
+  if (GL && !f.missing && !f.group && glMatches(key).length) f.pin = true;
   return f;
 }
 
@@ -526,13 +605,15 @@ function categorize(key, c) {
   if (cat === 'person' && kinship(key, target)) cat = 'family';
   return { ...c, target, cat };
 }
+// the same entry can be reached by two names ("Jesus" and "Jesus Christ"): keep it once
+function freshCats(key) { const seen = new Set(); return freshConnections(key).map(c => categorize(key, c)).filter(c => !seen.has(c.target) && seen.add(c.target)); }
 const catCounts = list => { const n = {}; for (const c of list) n[c.cat] = (n[c.cat] || 0) + 1; return n; };
 
 // Branch out: lay out one dot per category (Family 4, Places 3…). Nothing else grows until
 // the user picks a category; a category button on the card fills that one in straight away.
 function branch(key, only = null) {
   if (!resolve(key)) return;
-  const fresh = freshConnections(key).map(c => categorize(key, c));
+  const fresh = freshCats(key);
   const want = fresh.filter(c => !only || only.includes(c.cat));
   if (!want.length) { T.nodes[key].exp = true; T.nodes[key].partial = false; return statusInfo(key, 'Nothing left to add from this entry.'); }
   const born = [];
@@ -563,11 +644,42 @@ function branch(key, only = null) {
 // open a category dot: its entries grow out of it
 function expandHub(hk) {
   const h = T.nodes[hk];
-  const par = h.par;
+  const par = realParent(hk);
   const items = (h.pending || []).filter(i => !T.nodes[i.target] && !nodeForName(i.k));
   delete h.pending;
   h.exp = true;
-  const added = items.length ? addConnections(hk, items, par) : 0;
+  let added = 0;
+  // split a bigger category into sub-branches (children, spouses, parents…; cities, regions, waters…)
+  const groups = new Map();
+  if (!h.subcat && items.length >= 5 && SUBS[h.cat]) {
+    for (const i of items) {
+      const rel = h.cat === 'family' ? kinship(par, i.target) : null;
+      const s = subOf(h.cat, i.target, rel);
+      if (!groups.has(s)) groups.set(s, []);
+      groups.get(s).push(i);
+    }
+  }
+  // outside family, a sub-branch of one is just clutter: it joins the catch-all group
+  if (h.cat !== 'family' && groups.size) {
+    const other = SUBS[h.cat][SUBS[h.cat].length - 1][0];
+    for (const [id, list] of [...groups]) if (id !== other && list.length < 2) {
+      groups.delete(id);
+      if (!groups.has(other)) groups.set(other, []);
+      groups.get(other).push(...list);
+    }
+  }
+  if (groups.size >= 2) {
+    const born = [];
+    for (const [id] of SUBS[h.cat]) {
+      const list = groups.get(id); if (!list) continue;
+      const sk = hk + '|' + id;
+      // each sub-branch starts closed: the user opens one level at a time
+      T.nodes[sk] = { par: hk, cat: h.cat, subcat: id, exp: false, pending: list.map(i => ({ ...i, target: i.target || resolveName(i.k, par).key })) };
+      born.push(sk);
+      added += list.length;
+    }
+    graph.relayout(born);
+  } else added = items.length ? addConnections(hk, items, par) : 0;
   T.sel = hk;
   graph.select(hk, []);
   setTimeout(() => graph.focus(hk), 60);
@@ -618,7 +730,7 @@ function statusInfo(key, extra = '') {
   const r = resolve(key);
   const s = r && sub(r);
   const n = T.nodes[key];
-  const fresh = r ? freshConnections(key).map(c => categorize(key, c)) : [];
+  const fresh = r ? freshCats(key) : [];
   const counts = catCounts(fresh);
   const chips = CATS.filter(c => counts[c.id]).map(c => `<button class="btn small chip-cat" data-focus="${c.id}"><span class="cdot ${c.id}"></span>${esc(c.label)} ${counts[c.id]}</button>`).join('');
   const famNote = n?.rel ? `<span class="fam-tag">Family · ${esc(n.rel)}</span>` : '';
@@ -629,7 +741,9 @@ function statusInfo(key, extra = '') {
       ${chips}
       <form class="spec" data-form="spec"><input type="text" id="specQ" placeholder="Find: family, sons, home, war…" aria-label="Find something specific connected to ${esc(nodeLabel(key))}"><button class="btn small" type="submit">Find</button></form>
       ${readBtn()}
+      ${glMatches(key).length ? `<button class="btn small map-act" data-act="map"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M12 21s-6-5.6-6-11a6 6 0 0 1 12 0c0 5.4-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/></svg>Map</button>` : ''}
       ${n?.auto && options(keyName(key)).length > 1 ? `<button class="btn small ghost" data-act="other">Different ${esc(displayName(entry(r)))}?</button>` : ''}
+      ${childrenOf(key).length ? `<button class="btn small ghost" data-act="close">Close branch</button>` : ''}
       ${n?.off ? `<button class="btn small ghost" data-act="unmove">Put back</button>` : ''}
       ${key !== T.root ? `<button class="btn small ghost" data-act="prune">Remove</button>` : ''}
     </div><p class="err" id="specErr"></p>` : '';
@@ -672,8 +786,10 @@ $('status').addEventListener('click', ev => {
   const b = ev.target.closest('button'); if (!b || !T) return;
   const key = T.sel;
   if (b.dataset.act === 'read') openPanel();
+  else if (b.dataset.act === 'map') openMapFor(key);
   else if (b.dataset.act === 'branch') branch(key);
   else if (b.dataset.act === 'openhub') expandHub(key);
+  else if (b.dataset.act === 'close') closeBranch(key);
   else if (b.dataset.act === 'prune') prune(key);
   else if (b.dataset.act === 'other') statusPicker(key, keyName(key));
   else if (b.dataset.act === 'unmove') { graph.resetOffsets(key); setTimeout(() => graph.focus(key), 60); statusInfo(key); }
@@ -718,14 +834,14 @@ function searchBranch(key, raw) {
 function statusHub(hk, note = '') {
   const h = T.nodes[hk], par = h.par;
   if (h.pending) {
-    status(`<div class="st-head"><b>${esc(CAT[h.cat]?.label || 'Group')}</b><span class="st-desc">of ${esc(nodeLabel(par))} · ${h.pending.length} ${h.pending.length === 1 ? 'entry' : 'entries'}</span></div>
-      <div class="acts"><button class="btn small primary" data-act="openhub">Show ${esc(CAT[h.cat]?.label || 'them')} · ${h.pending.length}</button>${readBtn('Preview')}<button class="btn small ghost" data-act="prune">Remove</button></div>`);
+    status(`<div class="st-head"><b>${esc(nodeLabel(hk))}</b><span class="st-desc">of ${esc(nodeLabel(realParent(hk)))} · ${h.pending.length} ${h.pending.length === 1 ? 'entry' : 'entries'}</span></div>
+      <div class="acts"><button class="btn small primary" data-act="openhub">Show ${esc(nodeLabel(hk))} · ${h.pending.length}</button>${readBtn('Preview')}<button class="btn small ghost" data-act="prune">Remove</button></div>`);
     return;
   }
-  const kids = childrenOf(hk).filter(k => !k.startsWith('M|'));
+  const kids = hubEntries(hk);
   const more = (T.nodes['M|' + hk]?.rest || []).length;
-  status(`<div class="st-head"><b>${esc(CAT[h.cat]?.label || 'Group')}</b><span class="st-desc">of ${esc(nodeLabel(par))} · ${kids.length + more} ${kids.length + more === 1 ? 'entry' : 'entries'}${more ? ` (${more} in the “+${more}” circle)` : ''}</span></div>${note ? `<div class="st-note">${esc(note)}</div>` : ''}
-    <div class="acts">${readBtn('List them')}<button class="btn small ghost" data-act="prune">Remove this branch</button><button class="btn small ghost" data-open-node="${esc(par)}">Back to ${esc(nodeLabel(par))}</button></div>`);
+  status(`<div class="st-head"><b>${esc(nodeLabel(hk))}</b><span class="st-desc">of ${esc(nodeLabel(realParent(hk)))} · ${kids.length + more} ${kids.length + more === 1 ? 'entry' : 'entries'}${more ? ` (${more} in the “+${more}” circle)` : ''}</span></div>${note ? `<div class="st-note">${esc(note)}</div>` : ''}
+    <div class="acts"><button class="btn small" data-act="close">Close branch</button>${readBtn('List them')}<button class="btn small ghost" data-act="prune">Remove this branch</button><button class="btn small ghost" data-open-node="${esc(par)}">Back to ${esc(nodeLabel(par))}</button></div>`);
 }
 
 function statusQuery(qk) {
@@ -734,6 +850,37 @@ function statusQuery(qk) {
   const linked = (q.links || []).filter(l => T.nodes[l]).length;
   status(`<b>${esc(nodeLabel(qk))}</b> in ${esc(nodeLabel(par))} — ${kids} result${kids === 1 ? '' : 's'}${linked ? `, plus ${linked} already in your tree (dashed arrows)` : ''}.
     <div class="acts">${readBtn('Read matches')}<button class="btn small" data-act="prune">Remove search</button><button class="btn small" data-open-node="${esc(par)}">Back to ${esc(nodeLabel(par))}</button></div>`);
+}
+
+function closeBranch(key) {
+  const kids = childrenOf(key);
+  if (isCat(key)) {
+    // a category (or sub-branch) folds back into one closed dot holding its entries
+    const items = [];
+    const take = k => {
+      for (const c of childrenOf(k)) {
+        if (c.startsWith('M|')) { for (const r of T.nodes[c].rest || []) items.push({ k: keyName(r), target: r, cat: T.nodes[key].cat }); continue; }
+        if (isCat(c)) { if (T.nodes[c].pending) items.push(...T.nodes[c].pending); else take(c); continue; }
+        items.push({ k: keyName(c), target: c, cat: T.nodes[key].cat });
+      }
+    };
+    take(key);
+    removeSubtree(key, true);
+    T.nodes[key].pending = items; T.nodes[key].exp = false;
+  } else {
+    // an entry: each of its category branches folds into its dot; search branches go away
+    for (const c of kids) { if (isCat(c)) closeBranch(c); else removeSubtree(c, false); }
+  }
+  graph.relayout();
+  select(key);
+  autosave();
+}
+function removeSubtree(key, keepSelf) {
+  const kill = new Set([key]);
+  let grew = true;
+  while (grew) { grew = false; for (const k in T.nodes) if (!kill.has(k) && kill.has(T.nodes[k].par)) { kill.add(k); grew = true; } }
+  if (keepSelf) kill.delete(key);
+  for (const k of kill) delete T.nodes[k];
 }
 
 function prune(key) {
@@ -768,11 +915,12 @@ $('btnPanelHide').onclick = () => setPanelHidden(true);
 $('btnPanelShow').onclick = () => setPanelHidden(false);
 try { if (localStorage.getItem('statusHidden') === '1') setStatusHidden(true); if (localStorage.getItem('panelHidden') === '1') setPanelHidden(true); } catch {}
 $('btnLegend').onclick = () => { const o = $('legend').classList.toggle('open'); try { localStorage.setItem('legend', o ? '1' : '0'); } catch {} if (T) setTimeout(() => (T.sel ? graph.focus(T.sel) : graph.fitAll()), 50); };
-window.addEventListener('resize', () => { if (view === 'vTree' && T) $('btnPanel').hidden = wide(); });
+window.addEventListener('resize', () => { if ((view === 'vTree' && T) || view === 'vMap') $('btnPanel').hidden = wide(); });
 
 // ---------------------------------------------------------------- Insight panel
 function openPanel() { $('panel').classList.add('open'); }
-$('btnPanel').onclick = () => $('panel').classList.toggle('open');
+$('btnPanel').onclick = () => $(view === 'vMap' ? 'mapPanel' : 'panel').classList.toggle('open');
+$('btnMapPanelClose').onclick = () => $('mapPanel').classList.remove('open');
 $('btnPanelClose').onclick = () => $('panel').classList.remove('open');
 
 function refChips(text) {
@@ -831,10 +979,16 @@ function renderEdgePanel(a, b) {
 }
 
 // a category branch: its entries with a one-line description, and the passage that links each one
+function hubEntries(hk) {
+  const out = [];
+  const walk = k => { for (const c of childrenOf(k)) { if (c.startsWith('M|')) continue; if (isCat(c)) { if (T.nodes[c].pending) out.push(...T.nodes[c].pending.map(p => p.target)); else walk(c); } else out.push(c); } };
+  walk(hk);
+  return out;
+}
 function renderHubPanel(hk) {
-  const h = T.nodes[hk], par = h.par, pr = resolve(par);
-  const kids = h.pending ? h.pending.map(p => p.target) : childrenOf(hk).filter(k => !k.startsWith('M|'));
-  let html = `<p class="ip-name">${esc(CAT[h.cat]?.label || 'Group')}</p><p class="ip-sub">connected to ${esc(nodeLabel(par))} · ${kids.length} ${h.pending ? 'to show' : 'shown'}</p>${h.pending ? '<p class="hint">Tap the dot, or “Show” below the tree, to add these to the tree.</p>' : ''}`;
+  const h = T.nodes[hk], par = realParent(hk), pr = resolve(par);
+  const kids = h.pending ? h.pending.map(p => p.target) : hubEntries(hk);
+  let html = `<p class="ip-name">${esc(nodeLabel(hk))}</p><p class="ip-sub">connected to ${esc(nodeLabel(par))} · ${kids.length} ${h.pending ? 'to show' : 'shown'}</p>${h.pending ? '<p class="hint">Tap the dot, or “Show” below the tree, to add these to the tree.</p>' : ''}`;
   for (const k of kids) {
     const r = resolve(k); const s = r && sub(r);
     const rel = T.nodes[k]?.rel || (h.pending && h.cat === 'family' ? kinship(par, k) : null);
@@ -912,6 +1066,7 @@ function drawPanel(animate = false) {
   h += `<p class="ip-name">${esc(name)}${s.n ? ' <span class="ip-no">No. ' + esc(s.n) + '</span>' : ''}</p>
     <p class="ip-sub"><span class="ip-chip ${s.type}">${s.type}</span>${esc(e.intro || '')}</p>
     <p class="cite">${citeOf(e, s, s.paras[0])}${e.subs.length > 1 ? ` · one of ${e.subs.length} under this heading` : ''}</p>
+    ${glPanelSection(key)}
     <div class="ip-sec">Main entry</div>`;
   let lastH = null;
   for (const p of s.paras) {
@@ -951,6 +1106,7 @@ $('panelBody').addEventListener('click', ev => {
   const b = ev.target.closest('button'); if (!b) return;
   if (b.dataset.moreref) { panelState.shown += 15; const st = $('panelBody').scrollTop; drawPanel(); $('panelBody').scrollTop = st; return; }
   if (b.dataset.openNode) { select(b.dataset.openNode); return; }
+  if (b.dataset.glp) { const [pi, page, cell] = b.dataset.glp.split('|'); openPlace(GL.places[+pi], { page: +page, cell: cell || null }); return; }
   if (b.dataset.edge) { const [a, c] = b.dataset.edge.split('|'); tapEdge(a, c); return; }
   if (b.dataset.go) {
     const o = b.dataset.go.split('.').map(Number);
@@ -1081,6 +1237,127 @@ function progress(text, f) { return `<div class="prog"><div class="bar-o"><div c
 $('filePdf').onchange = ev => { const f = ev.target.files; importPdfs(f, $('importProgress')); ev.target.value = ''; };
 $('filePdf2').onchange = ev => { const f = ev.target.files; importPdfs(f, $('importProgress2')); ev.target.value = ''; };
 
+// ---------------------------------------------------------------- Good Land maps
+let GL = null, GLX = null, GL_OLD = false;   // map data and name lookup
+const glCache = new Map();
+function glMatches(key) {
+  if (!GL || !IX) return [];
+  if (glCache.has(key)) return glCache.get(key);
+  const r = resolve(key);
+  let out = [];
+  if (r) {
+    const s = sub(r), e = entry(r);
+    if (s.type === 'place' || s.type === 'peoples') {
+      const ctx = (s.desc || '') + ' ' + s.paras.slice(0, 4).map(p => p.t).join(' ');
+      out = matchPlaces(GL, GLX, e.name.replace(/\s*,\s*[IVX]+$/, ''), ctx);
+      if (!out.length) { const dn = displayName(e); if (dn !== e.name) out = matchPlaces(GL, GLX, dn, ctx); }
+    }
+  }
+  glCache.set(key, out);
+  return out;
+}
+function glPanelSection(key) {
+  const ms = glMatches(key);
+  if (!ms.length) return '';
+  return `<div class="ip-sec">On the maps · See the Good Land</div><div class="map-pins">` + ms.flatMap(p => p.refs.map(r => {
+    const m = mapForPage(GL, r.page, !!r.cell);
+    return m ? `<button class="btn small" data-glp="${GL.places.indexOf(p)}|${r.page}|${r.cell || ''}">📍 ${esc(m.alt || m.title)} · p. ${r.page}${r.cell ? ' ' + r.cell : ''}</button>` : '';
+  })).join('') + `</div>`;
+}
+async function openPlace(place, ref) {
+  if (!GL) return;
+  show('vMap');
+  await mapView.showPlace(place, ref && ref.page ? ref : bestRef(GL, place));
+}
+function openMapFor(key) {
+  const ms = glMatches(key);
+  if (!ms.length) return toast('Not on the maps');
+  openPlace(ms[0], null);
+}
+// Insight entries that match a place on the maps (for "Open in Insight")
+function insightMatchesFor(place) {
+  if (!IX) return [];
+  const names = [place.base, ...place.alts];
+  const out = [], seen = new Set();
+  for (const nm of names) for (const o of IX.byName.get(nameKey(nm)) || []) {
+    const s = sub(o); const k = specKey(o);
+    if (seen.has(k)) continue; seen.add(k);
+    if (s.type !== 'place' && s.type !== 'peoples' && names.length && nm === place.base && IX.byName.get(nameKey(nm)).some(x => ['place', 'peoples'].includes(sub(x).type))) continue;
+    out.push({ key: k, label: nodeLabel(k) || displayName(entry(o)), desc: s.desc, type: s.type });
+  }
+  // the entry whose text names the place's region first
+  if (place.note && out.length > 1) out.sort((x, y) => (y.desc.includes(place.note) ? 1 : 0) - (x.desc.includes(place.note) ? 1 : 0));
+  return out.slice(0, 6);
+}
+const mapView = createMapView({
+  stage: $('mapStage'), canvas: $('atlasCanvas'), select: $('mapSelect'),
+  search: $('mapSearch'), results: $('mapResults'), status: $('mapStatus'), panelBody: $('mapPanelBody'),
+  measureBtn: $('btnMeasure'), origBtn: $('btnOrig'), zoomIn: $('mzIn'), zoomOut: $('mzOut'), zoomFit: $('mzFit'),
+  statusH: () => ($('mapStatus').offsetHeight || 0) + 16,
+}, {
+  insightMatches: insightMatchesFor,
+  // how a place is drawn: a town dot, a region name, a sea or river name, or a mountain
+  placeKind: place => {
+    // the first telling word in the matching Insight entry decides; otherwise a name with no town symbol is an area
+    const KINDS = [['water', /\b(rivers?|sea|lake|gulf|springs?|brook|torrent|waters|pool)\b/i], ['mountain', /\b(mountains?|mount|range|peak|hill)\b/i],
+      ['region', /\b(territory|district|land|region|island|wilderness|peninsula|kingdom|country|plain|valley|province|desert|empire)\b/i], ['city', /\b(city|cities|town|village|site|seaport|port|fortress)\b/i]];
+    const ms = insightMatchesFor(place).filter(m => m.type === 'place' || m.type === 'peoples');
+    const pi = GL.places.indexOf(place);
+    const printed = GL.maps.some(m => (m.marks || []).some(x => x.pi === pi && x.q === 2)); // a town symbol on some map
+    for (const m of ms) {
+      if (m.type === 'peoples') return 'region';
+      const head = (m.desc || '').split(/\s+/).slice(0, 16).join(' ');
+      let best = null, at = 1e9;
+      for (const [k, re] of KINDS) { const i = head.search(re); if (i >= 0 && i < at) { at = i; best = k; } }
+      if (best) return best === 'region' && printed && !/\b(island|wilderness|desert|plain|empire|kingdom)\b/i.test(head) ? 'city' : best;
+    }
+    if (/\b(sea|river|lake|gulf)\b/i.test(place.name)) return 'water';
+    if (/^(mount|mt\.?)\s/i.test(place.base)) return 'mountain';
+    const marks = GL.maps.flatMap(m => (m.marks || []).filter(x => x.pi === pi));
+    return marks.length && marks.every(x => x.q === 0) ? 'region' : 'city';
+  },
+  openInsight: key => {
+    if (!IX) return toast('Load the Insight PDFs first (Settings)');
+    if (T && T.nodes[key]) { show('vTree'); select(key); graph.focus(key); return; }
+    startTree(key);
+  },
+  readBtn: () => wide() ? '' : '<button class="btn small" data-act="read">Details</button>',
+  openPanel: () => $('mapPanel').classList.add('open'),
+});
+async function loadGoodLand() {
+  try {
+    const d = await DB.get('goodland');
+    if (d && d.format !== 3) GL_OLD = true;
+    if (d && d.format === 3 && d.atlas) { GL = d; GLX = buildLookup(GL); glCache.clear(); mapView.setData(GL, id => DB.get('gl-img:' + id)); }
+  } catch (e) { console.error(e); }
+}
+function renderGl() {
+  const el = $('glInfo');
+  if (!GL) { el.innerHTML = `<p class="hint" style="margin:0">${GL_OLD ? 'This version rebuilds the maps as one atlas. Load your “See the Good Land” EPUB again to build it.' : 'Not loaded yet. Load your copy of “See the Good Land” (EPUB) to add the maps.'}</p>`; return; }
+  const grid = GL.maps.filter(m => !m.nogrid).length, cal = GL.maps.filter(m => m.cal).length;
+  el.innerHTML = `<div style="display:flex;justify-content:space-between;gap:10px"><span><b>See the Good Land</b></span><span class="muted" style="margin:0;font-size:13px">${GL.maps.length} maps · ${GL.places.length.toLocaleString()} places</span></div>
+    <p class="hint" style="margin:8px 0 0">${grid} maps lined up with the real world · atlas rebuilt with ${GL.atlas.places.filter(Boolean).length} places and ${GL.atlas.roadLayers.reduce((s, L) => s + L.roads.length, 0)} road lines · loaded ${new Date(GL.importedAt).toLocaleDateString()}</p>`;
+}
+$('fileGl').onchange = async ev => {
+  const f = ev.target.files[0]; ev.target.value = '';
+  if (!f) return;
+  const pe = $('glProgress');
+  try {
+    if (!('DecompressionStream' in window)) throw new Error('This browser is too old to open EPUB files. Update it and try again.');
+    const { data, images } = await importGoodLand(f, (t, x) => { pe.innerHTML = progress(t, x); });
+    for (const [id, blob] of Object.entries(images)) await DB.set('gl-img:' + id, blob);
+    await DB.set('goodland', data);
+    GL = data; GLX = buildLookup(GL); glCache.clear(); mapView.setData(GL, id => DB.get('gl-img:' + id));
+    pe.innerHTML = ''; renderGl();
+    toast(`Loaded ${data.maps.length} maps and ${data.places.length.toLocaleString()} places`);
+    try { navigator.storage?.persist?.(); } catch {}
+  } catch (err) { console.error(err); pe.innerHTML = `<p class="err">${esc(err.message || 'Something went wrong reading the EPUB.')}</p>`; }
+};
+$('btnMaps').onclick = () => {
+  if (!GL) { show('vSettings'); toast('Load your “See the Good Land” EPUB first', 3200); setTimeout(() => $('glInfo').scrollIntoView({ behavior: 'smooth', block: 'center' }), 80); return; }
+  show('vMap');
+};
+
 // ---------------------------------------------------------------- start
 (async function boot() {
   try {
@@ -1088,9 +1365,10 @@ $('filePdf2').onchange = ev => { const f = ev.target.files; importPdfs(f, $('imp
     const ix = await DB.get('index');
     if (src && ix && src.format === INDEX_FORMAT) { SRC = src; IX = prepareIndex(SRC, ix); }
   } catch (e) { console.error(e); }
+  await loadGoodLand();
   let lg = null; try { lg = localStorage.getItem('legend'); } catch {}
   if (lg === '0' || (lg === null && window.innerWidth < 1280)) $('legend').classList.remove('open');
-  window.__irt = { get T() { return T; }, graph, nodeLabel };
+  window.__irt = { get T() { return T; }, graph, nodeLabel, get GL() { return GL; }, mapView, glMatches, kinship, resolve, sub, entry: r => entry(r), categorize, freshConnections, resolveName, startTree, options };
   show(SRC ? 'vHome' : 'vWelcome');
   // on this PC (localhost) skip the offline cache so every revision shows up right away
   const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);

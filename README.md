@@ -1,4 +1,4 @@
-# Insight Research Tree · version 0.8
+# Insight Research Tree · version 1.0
 
 A visual research tree for people and places in *Insight on the Scriptures*. The app reads your own copies of the two Insight PDFs (it-1 and it-2) on your device and builds a searchable index. Nothing is uploaded anywhere.
 
@@ -27,6 +27,10 @@ To load a newer printing later: **Settings → Load Insight PDFs**. You can repl
 - **Tap a branch** between two circles to see how they're connected: the passages in each entry that mention the other, with volume, page, and scriptures.
 - Every circle's card below the tree lets you branch out to everything, just **people**, just **places**, or **Find** something specific. Find understands ideas, not just exact words: *family*, *sons*, *wife*, *home*, *war*, *death*, *temple*, *travel*, *prophecy*. Results grow on their own red search branch, and the rest of the tree fades back while it's selected.
 - Branching out grows one limb per category: **Family** (pink), **People** (blue), **Places** (green), **Peoples & nations** (purple), **Things** (orange: animals, plants, materials, objects), **Time & festivals** (teal) and **Teachings & topics** (gray). Every entry still has its own circle on its category's limb. Tap the small dot where a limb starts to list that category; tap a category button on the card to add just that one.
+- Bigger categories split into sub-branches: **Family** into Children, Spouses, Parents & ancestors, Brothers & sisters, In-laws and Other relatives; **People** into Kings & rulers, Prophets, Priests, Apostles, Officials and Others; **Places** into Cities & towns, Regions & lands, Mountains & hills, Rivers, seas & springs, Valleys & wildernesses and Other places; and so on for the other categories.
+- Each level opens only when you tap it: Family shows its sub-branches as closed dots, and Children (or any other) opens when you tap it.
+- Family relationships come only from plain statements in Insight (“son of David”, “David’s wife Michal”, “married Mahlon”), checked from both entries, so a person isn't called family on a guess. When a passage says just “Jesus”, the app considers Jesus Christ as well as the other men named Jesus and picks by the scriptures both entries share.
+- **Close branch** folds a branch back into a single dot (the number shows how much is inside). Tap the dot to open it again.
 - Tap a family member to see the relationship (mother-in-law, spouse, brother-in-law…).
 - The **⌄** button hides the tools at the bottom; the **›** button hides the Insight text on the right. Tabs at the edges bring them back.
 - When an entry mentions a name shared by several entries, the app works out which one is meant from the scriptures both entries cite. It only asks you when the entry itself involves more than one of them. **Different …?** lets you switch if a match is wrong.
@@ -36,11 +40,22 @@ To load a newer printing later: **Settings → Load Insight PDFs**. You can repl
 - **Bookmark** saves the tree, including every branch you opened and anything you moved. After that, changes save automatically.
 - **Settings → Export / Import trees** saves your trees as an Insight Tree file (`.itree`) and loads them back, on this PC or another device.
 
+## Good Land atlas
+
+- **Settings → Load “See the Good Land” EPUB** reads your own copy of the map book on this device. While it loads, the app rebuilds the book's maps as one real-world atlas: it traces the coastlines, seas and lakes, the Jordan and other rivers, and the road network from the maps, and puts every place at its latitude and longitude. This takes under a minute and nothing leaves the device.
+- **Good Land maps** on the home screen opens the atlas. Drag to move, pinch or scroll to zoom; more towns appear as you zoom in. Search finds any place in the map index.
+- Tap a place to see its other names, which of the book's maps show it, and its Insight entries. **Open in Insight** starts a tree from it.
+- Choose one of the book's maps in the list to see only its places. **Book map** then shows the original map underneath, lined up with the real world. Pictures without a grid (the temple drawings, the cross-section) are listed under **Pictures**.
+- **Measure** (or **Start a trip here**), then tap towns in order. Each leg follows the roads traced from the maps and shows its distance in km and miles and a rough number of days on foot (about 30 km a day). A dashed leg means the maps show no road there, so it is a straight line. The distances come from real-world coordinates; on the David & Solomon roads map they match the printed scale bar to within half a percent.
+- A dashed ring marks a place whose spot the maps only give as a grid square, so its position and distances are approximate.
+- In a tree, places that are on the maps carry a small red pin, and their card has a **Map** button.
+- **If you used version 0.9:** load the EPUB again once (Settings) so the atlas gets built.
+
 ## Good to know
 
 - People and places are detected automatically from the Insight text, so a few connections will be noise and a few entries may be typed wrong.
 - Your Insight data and saved trees live in the browser's local storage on this PC.
-- Keep the source PDFs and any exported data to yourself, and don't host them online. The jw.org Terms of Use don't allow redistributing their content.
+- Keep the source PDFs, the Good Land EPUB and any exported data to yourself, and don't host them online. The jw.org Terms of Use don't allow redistributing their content.
 
 ## Credits
 
