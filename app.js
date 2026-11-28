@@ -2,7 +2,7 @@
 import { parseVolume, buildIndex, extractRefs, refChapter, nameKey, titleToName, INDEX_FORMAT } from './parser.js';
 import { createGraph, startBackdrop } from './graph.js';
 
-const APP_VERSION = '0.5';
+const APP_VERSION = '0.6';
 const BRANCH_LIMIT = 16;   // ask to focus when an entry has more new connections than this
 const BATCH = 30;          // connections shown per batch ("+N more" for the rest)
 
@@ -86,14 +86,19 @@ function keyName(key) {
   if (key.startsWith('G|')) return key.slice(2);
   return '';
 }
+const isQuery = k => k.startsWith('Q|');
+// the entry a node really hangs from (search branches sit between a node and its results)
+const realParent = k => { let p = T?.nodes[k]?.par; while (p && isQuery(p)) p = T.nodes[p]?.par; return p; };
 function nodeLabel(key) {
   if (key.startsWith('M|')) return '';
+  if (isQuery(key)) return '“' + (T?.nodes[key]?.query || key.split('|').pop()) + '”';
   const r = resolve(key);
   if (r) { const e = entry(r), s = sub(r); return displayName(e) + (s.n ? ' ' + s.n.replace(/\s/g, '') : ''); }
   if (key.startsWith('G|')) { const o = options(key.slice(2))[0]; return o ? displayName(entry(o)) : key.slice(2); }
   return key.split('|')[1] || '?';
 }
 function nodeType(key) {
+  if (isQuery(key)) return 'query';
   const r = resolve(key);
   if (r) return sub(r).type;
   if (key.startsWith('G|')) return nameType(key.slice(2));
@@ -205,23 +210,169 @@ $('pick').addEventListener('click', ev => { const b = ev.target.closest('[data-o
 // T.nodes[key] = { par, exp, off:{x,y}, rest:[...] }   (positions come from the layout)
 let T = null;
 
+// ---------------------------------------------------------------- family and concept search
+const KIN_WORDS = {
+  children: ['son', 'sons', 'daughter', 'daughters', 'child', 'children', 'offspring', 'firstborn', 'grandson', 'grandsons', 'granddaughter', 'descendant', 'descendants', 'heir'],
+  spouse: ['wife', 'wives', 'husband', 'concubine', 'concubines', 'widow', 'married', 'bride', 'spouse'],
+  parents: ['father', 'mother', 'parents', 'forefather', 'forefathers', 'ancestor', 'ancestors', 'ancestress', 'grandfather', 'grandmother', 'progenitor'],
+  siblings: ['brother', 'brothers', 'sister', 'sisters', 'twin', 'half brother', 'half sister'],
+  inlaws: ['father-in-law', 'mother-in-law', 'son-in-law', 'daughter-in-law', 'brother-in-law', 'sister-in-law', 'daughters-in-law', 'sons-in-law'],
+  relatives: ['uncle', 'aunt', 'nephew', 'niece', 'cousin', 'kinsman', 'relative', 'relatives', 'repurchaser'],
+};
+const KIN_ALL = Object.values(KIN_WORDS).flat();
+const KIN_RE = new RegExp('\\b(' + [...KIN_ALL].sort((x, y) => y.length - x.length).map(w => w.replace(/[-\s]/g, '[-\\s]')).join('|') + ')\\b', 'i');
+const KIN_LABEL_CAT = { parent: 'parents', child: 'children', spouse: 'spouse', sibling: 'siblings', 'in-law': 'inlaws', relative: 'relatives' };
+const kinCategory = w => KIN_LABEL_CAT[w] || Object.entries(KIN_WORDS).find(([, l]) => l.includes(w.toLowerCase().replace(/\s+/, ' ')))?.[0] || 'relatives';
+const sentencesOf = t => t.split(/(?<=[.!?”])\s+(?=[A-Z“(])/);
+const nameRe = n => new RegExp('\\b' + reEsc(n) + '(?:’s|\'s)?\\b');
+
+// Is this person family to the parent? Only tight phrasings count:
+// "her mother-in-law Naomi", "Naomi, her mother-in-law", "married Mahlon", "Mother-in-law of Ruth".
+const INVERSE = { children: 'parent', parents: 'child', spouse: 'spouse', siblings: 'sibling', inlaws: 'in-law', relatives: 'relative' };
+const KIN_ALT = [...KIN_ALL].sort((x, y) => y.length - x.length).map(w => w.replace(/[-\s]/g, '[-\\s]')).join('|');
+const isGroup = s => /^(the|all the|an?)?\s*(tribe|descendants|nation|people|family|families|clan|inhabitants)\b/i.test(s.desc || '');
+function kinship(parentKey, childKey) {
+  const pr = resolve(parentKey), cr = resolve(childKey);
+  if (!pr || !cr || sub(pr).type !== 'person' || sub(cr).type !== 'person') return null;
+  if (isGroup(sub(pr)) || isGroup(sub(cr))) return null;
+  const C = reEsc(displayName(entry(cr))), P = reEsc(displayName(entry(pr)));
+  // "her" only points back to a woman, "his" to a man
+  const female = /\b(woman|wife|daughter|mother|sister|widow|prostitute|harlot|queen|princess|prophetess|moabitess|jewess|she|her)\b/i.test(sub(pr).desc || '');
+  const POS = `(?:${female ? 'her' : 'his'}|${P}’s|${P}'s)`;
+  const END = `(?![-\\w])(?!\\s+of\\b)(?!,?\\s+(?:and\\s+)?[A-Z])`;
+  const R = (src) => new RegExp(src, 'i');
+  const tests = [
+    // most reliable first: what each entry's opening line says ("Mother-in-law of Ruth")
+    // (skip "…Mahlon the husband of Ruth": there the kinship belongs to Mahlon)
+    { re: R(`\\b(${KIN_ALT})\\s+of\\s+${P}\\b`), where: 'cdesc', dir: 1, owner: true },
+    { re: R(`\\b(${KIN_ALT})\\s+of\\s+${C}\\b`), where: 'pdesc', dir: -1, owner: true },
+    { re: R(`\\b(married|wife of|husband of|widow of)\\s+${C}\\b`), where: 'pdesc', dir: 1, fixed: 'spouse', owner: true },
+    { re: R(`\\b(married|wife of|husband of|widow of)\\s+${P}\\b`), where: 'cdesc', dir: 1, fixed: 'spouse', owner: true },
+    // "Boaz … married Ruth", "Ruth … married Mahlon"
+    // (case-sensitive, and no other name may sit between the two)
+    { re: new RegExp(`\\b${P}\\b(?:(?![A-Z][a-z])[^.;]){0,70}?\\b(?:married|marries|marry|took as (?:his|her) (?:wife|husband))\\s+${C}\\b`), where: 'p', dir: 1, fixed: 'spouse' },
+    { re: new RegExp(`\\b${C}\\b(?:(?![A-Z][a-z])[^.;]){0,70}?\\b(?:married|marries|marry)\\s+${P}\\b`), where: 'pc', dir: 1, fixed: 'spouse' },
+    // then tight phrasings inside the parent's entry
+    { re: R(`\\b${POS}\\s+(?:[a-z]+\\s+)?(${KIN_ALT})(?![-\\w]),?\\s+${C}\\b`), where: 'p', dir: 1 },
+    { re: R(`\\b${C},\\s+${POS}\\s+(${KIN_ALT})${END}`), where: 'p', dir: 1 },
+    { re: R(`\\b${C}(?:’s|'s)\\s+(${KIN_ALT})(?![-\\w])`), where: 'p', dir: -1 },
+    // and inside the child's entry
+    { re: R(`\\b${P}(?:’s|'s)\\s+(${KIN_ALT})(?![-\\w])`), where: 'c', dir: 1 },
+  ];
+  const texts = {
+    p: parasMentioning(pr, keyName(childKey)).map(p => p.t),
+    pdesc: [sub(pr).desc || ''],
+    cdesc: [sub(cr).desc || ''],
+    c: sub(cr).paras.slice(0, 2).map(p => p.t),
+  };
+  texts.pc = [...texts.p, ...texts.c];
+  const pName = displayName(entry(pr));
+  for (const t of tests) for (const text of texts[t.where]) {
+    const m = text.match(t.re); if (!m) continue;
+    // "…Mahlon the husband of Ruth": a name right before the kinship word owns it
+    if (t.owner && /\b[A-Z][a-z]+,?\s(?:the\s)?$/.test(text.slice(0, m.index)) && m.index > 0) continue;
+    // "her"/"his" must point back to the parent: no other name may stand between them in the sentence
+    if (t.where === 'p' && !t.fixed && /^(?:his|her)\b/i.test(m[0].replace(/^\W+/, '')) ) {
+      const before = text.slice(0, m.index); const sent = before.slice(Math.max(before.lastIndexOf('. '), before.lastIndexOf('; ')) + 1);
+      const names = (sent.match(/\b[A-Z][a-z]+\b/g) || []).filter(w => !/^(The|A|An|In|On|At|When|After|Then|While|But|And|As|With|So|Later|This|That|However|Since|Because|Although|Her|His|She|He)$/.test(w));
+      if (names.length && names[names.length - 1] !== pName) continue;
+    }
+    if (t.fixed) return t.fixed;
+    const w = m[1].toLowerCase().replace(/\s+/g, ' ');
+    return t.dir > 0 ? w : INVERSE[kinCategory(w)];
+  }
+  return null;
+}
+
+// Concepts the "something specific" search understands, beyond the literal word
+const CONCEPTS = [
+  { keys: ['family', 'families', 'relatives', 'relative', 'kin', 'kinsman', 'relations', 'household'], kin: Object.keys(KIN_WORDS) },
+  { keys: ['son', 'sons', 'child', 'children', 'offspring', 'descendant', 'descendants', 'daughter', 'daughters', 'heir', 'heirs'], kin: ['children'] },
+  { keys: ['wife', 'wives', 'husband', 'husbands', 'spouse', 'married', 'marriage', 'marry', 'concubine'], kin: ['spouse'] },
+  { keys: ['father', 'fathers', 'mother', 'mothers', 'parent', 'parents', 'ancestor', 'ancestors', 'forefather', 'forefathers'], kin: ['parents'] },
+  { keys: ['brother', 'brothers', 'sister', 'sisters', 'sibling', 'siblings', 'twin'], kin: ['siblings'] },
+  { keys: ['in-law', 'in-laws', 'inlaws', 'inlaw'], kin: ['inlaws'] },
+  { keys: ['home', 'hometown', 'house', 'lived', 'live', 'dwelt', 'dwelling', 'birthplace', 'born', 'native', 'resided', 'settled'], words: ['home', 'hometown', 'house', 'household', 'lived', 'living', 'dwelt', 'dwelling', 'resided', 'settled', 'born', 'birthplace', 'native', 'from'], prefer: 'place' },
+  { keys: ['death', 'died', 'die', 'dead', 'burial', 'buried', 'tomb', 'grave', 'killed', 'murder'], words: ['died', 'death', 'dead', 'buried', 'burial', 'tomb', 'grave', 'killed', 'slain', 'put to death', 'executed', 'murdered'] },
+  { keys: ['war', 'battle', 'fight', 'fought', 'army', 'enemy', 'enemies', 'conquest', 'defeat'], words: ['war', 'battle', 'fought', 'fight', 'army', 'armies', 'defeated', 'struck down', 'captured', 'conquered', 'besieged', 'enemy', 'enemies', 'warriors'] },
+  { keys: ['king', 'kings', 'rule', 'ruler', 'reign', 'kingdom', 'throne', 'royal'], words: ['king', 'kings', 'reign', 'reigned', 'ruled', 'ruler', 'kingdom', 'throne', 'royal', 'kingship'] },
+  { keys: ['worship', 'temple', 'altar', 'sacrifice', 'idol', 'idols', 'god', 'gods', 'priest', 'priests'], words: ['temple', 'worship', 'altar', 'sacrifice', 'sacrifices', 'idol', 'idols', 'idolatry', 'priest', 'priests', 'sanctuary', 'tabernacle', 'offering'] },
+  { keys: ['travel', 'journey', 'trip', 'route', 'went', 'fled', 'flee', 'exile'], words: ['journey', 'journeyed', 'traveled', 'went', 'fled', 'returned', 'came to', 'set out', 'exile', 'route', 'moved'] },
+  { keys: ['prophecy', 'prophet', 'prophecies', 'prophesied', 'vision', 'dream'], words: ['prophecy', 'prophesied', 'prophet', 'prophets', 'vision', 'dream', 'foretold', 'fulfilled', 'fulfillment'] },
+];
+// simple word forms: harvest -> harvests/harvested/harvesting
+const wordForms = w => { const b = w.replace(/(ies|es|s|ed|ing)$/, ''); return [...new Set([w, b, b + 's', b + 'es', b + 'ed', b + 'ing', b.replace(/y$/, 'ies')])].filter(x => x.length > 1); };
+function parseQuery(raw) {
+  const words = raw.toLowerCase().split(/[\s,]+/).filter(Boolean);
+  const kin = new Set(), terms = new Set(); let prefer = null;
+  for (const w of words) {
+    const c = CONCEPTS.find(c => c.keys.includes(w));
+    if (c) { (c.kin || []).forEach(k => kin.add(k)); (c.words || []).forEach(x => terms.add(x)); if (c.prefer) prefer = c.prefer; if (c.kin) KIN_WORDS[c.kin[0]] && c.kin.forEach(k => KIN_WORDS[k].forEach(x => terms.add(x))); }
+    wordForms(w).forEach(x => terms.add(x));
+  }
+  // a query made only of family words ("family", "sons") looks for people only
+  const onlyKin = words.every(w => CONCEPTS.some(c => c.kin && c.keys.includes(w)));
+  return { kin, terms: [...terms], prefer, onlyKin };
+}
+// connections of a node that match the query, with the sentences that show why
+function findSpecific(key, raw) {
+  const r = resolve(key); if (!r) return [];
+  const q = parseQuery(raw);
+  const termRe = q.terms.length ? new RegExp('\\b(' + q.terms.map(reEsc).sort((x, y) => y.length - x.length).join('|') + ')\\b', 'i') : null;
+  const out = [];
+  for (const c of connections(key)) {
+    const target = resolveName(c.k, key).key;
+    const name = nodeLabel(target).replace(/\s+\d.*$/, '');
+    let score = 0, hits = [], why = '';
+    if (q.kin.size && c.type === 'person') {
+      const k = resolve(target) ? kinship(key, target) : null;
+      if (k && q.kin.has(kinCategory(k))) { score += 5; why = k; }
+    }
+    const kinOnly = q.kin.size && q.onlyKin;
+    if (kinOnly && c.type !== 'person') continue;
+    if (termRe) for (const p of parasMentioning(r, c.k)) for (const s of sentencesOf(p.t)) {
+      const m = s.match(nameRe(name)); if (!m) continue;
+      // for family words, the word has to sit right beside the name; other words anywhere in the sentence
+      const zone = kinOnly ? s.slice(Math.max(0, m.index - 45), m.index + name.length + 45) : s;
+      if (termRe.test(zone)) { score += 2; if (hits.length < 3) hits.push({ s, p }); }
+    }
+    if (c.k.includes(raw.toLowerCase())) score += 3;
+    if (q.prefer && c.type === q.prefer) score += score ? 1 : 0;
+    if (score > 0) out.push({ k: c.k, target, score, hits, why });
+  }
+  return out.sort((x, y) => y.score - x.score);
+}
+
 const graph = createGraph($('graphCanvas'), {
   label: k => k.startsWith('M|') ? 'more' : nodeLabel(k),
   type: k => nodeType(k),
   flags: k => nodeFlags(k),
-  bottomInset: () => ($('status').offsetHeight || 0) + 18,
+  bottomInset: () => $('status').classList.contains('down') ? 56 : ($('status').offsetHeight || 0) + 18,
   leftInset: () => $('legend').classList.contains('open') && wide() ? $('legend').offsetWidth + 18 : 0,
   onTapNode: k => tap(k),
   onDoubleTap: k => { if (!k.startsWith('M|') && !k.startsWith('G|')) branch(k); },
   onTapEdge: (a, b) => tapEdge(a, b),
   onDragEnd: () => autosave(),
   onCamera: c => backdrop?.parallax(c.x, c.y),
+  // family first, so relatives sit together around their person
+  group: k => T?.nodes[k]?.rel ? 0 : isQuery(k) ? 2 : k.startsWith('M|') ? 3 : 1,
+  // when a search branch is selected, everything else steps back
+  isolate: k => {
+    let q = k; while (q && !isQuery(q)) q = T?.nodes[q]?.par;
+    if (!q) return null;
+    const keep = new Set(); let p = q; while (p) { keep.add(p); p = T.nodes[p]?.par; }
+    const stack = [q]; while (stack.length) { const c = stack.pop(); keep.add(c); for (const x in T.nodes) if (T.nodes[x].par === c) stack.push(x); }
+    for (const l of T.nodes[q].links || []) keep.add(l);
+    return keep;
+  },
 });
 const backdrop = startBackdrop($('backdrop'));
 
 function nodeFlags(key) {
   if (key.startsWith('M|')) return { more: (T.nodes[key]?.rest || []).length };
+  if (isQuery(key)) return { query: true };
   const f = {};
+  if (T.nodes[key]?.rel) f.family = true;
   if (key.startsWith('G|')) f.group = true;
   else if (!resolve(key)) f.missing = true;
   else if (!T.nodes[key]?.exp || T.nodes[key]?.partial) f.avail = freshConnections(key).length || 0;
@@ -263,6 +414,7 @@ const freshConnections = key => connections(key).filter(c => !nodeForName(c.k) &
 
 // nodes already in the tree that this node's entry mentions (or that mention it), excluding parent/children
 function crossLinksOf(key) {
+  if (isQuery(key)) return (T.nodes[key].links || []).filter(l => T.nodes[l]).map(l => [key, l]);
   if (!resolve(key)) return [];
   const mine = new Set(connections(key).map(c => c.k));
   const own = keyName(key);
@@ -275,23 +427,27 @@ function crossLinksOf(key) {
   return out;
 }
 
-function addConnections(key, list) {
+function addConnections(key, list, ctx = key) {
   const keys = [], auto = {};
   for (const c of list) {
     if (nodeForName(c.k)) continue;
-    const res = resolveName(c.k, key);
+    const res = c.target ? { key: c.target } : resolveName(c.k, ctx);
     const nk = res.key;
     if (T.nodes[nk] || keys.includes(nk)) continue;
     if (res.auto) auto[nk] = res.guess ? 'guess' : 'context';
     keys.push(nk);
   }
   const shown = keys.slice(0, BATCH), rest = keys.slice(BATCH);
-  for (const k of shown) T.nodes[k] = { par: key, exp: false, ...(auto[k] ? { auto: auto[k] } : {}) };
+  for (const k of shown) {
+    T.nodes[k] = { par: key, exp: false, ...(auto[k] ? { auto: auto[k] } : {}) };
+    const rel = kinship(ctx, k);
+    if (rel) T.nodes[k].rel = rel;
+  }
   const moreKey = 'M|' + key;
   const prevRest = T.nodes[moreKey]?.rest || [];
   delete T.nodes[moreKey];
   const allRest = [...rest, ...prevRest.filter(k => !T.nodes[k] && !rest.includes(k))];
-  if (allRest.length) T.nodes[moreKey] = { par: key, rest: allRest };
+  if (allRest.length) T.nodes[moreKey] = { par: key, rest: allRest, ctx };
   T.nodes[key].exp = true;
   graph.relayout([...shown, ...(allRest.length ? [moreKey] : [])]);
   return shown.length;
@@ -320,6 +476,7 @@ function select(key, { keepCamera = false } = {}) {
   if (!keepCamera) setTimeout(() => graph.focus(key), 30);
   renderPanel(key);
   if (key.startsWith('G|')) return statusPicker(key);
+  if (isQuery(key)) return statusQuery(key);
   if (!resolve(key)) return status(`<b>${esc(nodeLabel(key))}</b> isn’t in the loaded source anymore. It may have been renamed or removed in this printing.`);
   statusInfo(key);
 }
@@ -349,8 +506,9 @@ function tapMore(moreKey) {
   const rest = T.nodes[moreKey].rest || [];
   const shown = rest.slice(0, BATCH), left = rest.slice(BATCH);
   delete T.nodes[moreKey];
-  for (const k of shown) if (!T.nodes[k]) T.nodes[k] = { par: parentKey, exp: false };
-  if (left.length) T.nodes[moreKey] = { par: parentKey, rest: left };
+  const ctx = T.nodes[moreKey]?.ctx || parentKey;
+  for (const k of shown) if (!T.nodes[k]) { T.nodes[k] = { par: parentKey, exp: false }; const rel = kinship(ctx, k); if (rel) T.nodes[k].rel = rel; }
+  if (left.length) T.nodes[moreKey] = { par: parentKey, rest: left, ctx };
   graph.relayout([...shown, ...(left.length ? [moreKey] : [])]);
   T.sel = parentKey;
   graph.select(parentKey, crossLinksOf(parentKey));
@@ -368,7 +526,12 @@ function tapEdge(a, b) {
   status(`<b>${esc(nodeLabel(a))}</b> <span class="conn-arrow">⟷</span> <b>${esc(nodeLabel(b))}</b><div class="q">The Insight panel shows how these two are connected.</div><div class="acts">${readBtn('Read connection')}<button class="btn small" data-open-node="${esc(a)}">Open ${esc(nodeLabel(a))}</button><button class="btn small" data-open-node="${esc(b)}">Open ${esc(nodeLabel(b))}</button></div>`);
 }
 
-function status(html) { const el = $('status'); el.classList.remove('fade'); void el.offsetWidth; el.innerHTML = html; el.classList.add('fade'); }
+function status(html) {
+  const el = $('statusBody'); const box = $('status');
+  box.classList.remove('fade'); void box.offsetWidth;
+  el.innerHTML = html; box.classList.add('fade');
+  $('statusTabLabel').textContent = T?.sel ? nodeLabel(T.sel) : 'Tools';
+}
 function readBtn(label = 'Read in Insight') { return wide() ? '' : `<button class="btn small" data-act="read">${label}</button>`; }
 function statusInfo(key, extra = '') {
   const r = resolve(key);
@@ -376,18 +539,20 @@ function statusInfo(key, extra = '') {
   const n = T.nodes[key];
   const fresh = r ? freshConnections(key) : [];
   const ppl = fresh.filter(c => c.type === 'person').length, plc = fresh.filter(c => c.type === 'place').length;
-  // every node carries the same tools: branch out, focus on people or places, or look for something specific
-  const tools = fresh.length ? `<div class="acts">
-      <button class="btn small primary" data-act="branch">Branch out · ${fresh.length}</button>
-      ${ppl ? `<button class="btn small" data-focus="person">People (${ppl})</button>` : ''}
-      ${plc ? `<button class="btn small" data-focus="place">Places (${plc})</button>` : ''}
-    </div>
-    <form class="row spec" data-form="spec"><input type="text" id="specQ" placeholder="Something specific, like temple or king" aria-label="Something specific connected to ${esc(nodeLabel(key))}"><button class="btn small" type="submit">Find</button></form>
-    <p class="err" id="specErr"></p>` : '';
-  const guessNote = n?.auto === 'guess' && r ? `<div class="hint" style="margin:6px 0 0">Best match: ${esc(nodeLabel(T.nodes[key].par || T.root))} doesn’t say which ${esc(displayName(entry(r)))} this is.</div>` : '';
-  status(`<b>${esc(nodeLabel(key))}</b>${s ? ' — ' + esc(s.desc) : ''}${guessNote}${extra ? `<div class="q">${esc(extra)}</div>` : ''}
-    ${tools}
-    <div class="acts">${readBtn()}${n?.auto && r && options(keyName(key)).length > 1 ? `<button class="btn small" data-act="other">Different ${esc(displayName(entry(r)))}?</button>` : ''}${n?.off ? `<button class="btn small" data-act="unmove">Put back</button>` : ''}${key !== T.root ? `<button class="btn small" data-act="prune">Remove branch</button>` : ''}</div>`);
+  const famNote = n?.rel ? `<span class="fam-tag">Family · ${esc(n.rel)}</span>` : '';
+  const guessNote = n?.auto === 'guess' && r ? `<div class="st-note">Best match: ${esc(nodeLabel(realParent(key) || T.root))} doesn’t say which ${esc(displayName(entry(r)))} this is.</div>` : '';
+  // one compact row: branch out / people / places, then a "something specific" search
+  const tools = r ? `<div class="acts">
+      ${fresh.length ? `<button class="btn small primary" data-act="branch">Branch out · ${fresh.length}</button>` : ''}
+      ${ppl ? `<button class="btn small" data-focus="person">People ${ppl}</button>` : ''}
+      ${plc ? `<button class="btn small" data-focus="place">Places ${plc}</button>` : ''}
+      <form class="spec" data-form="spec"><input type="text" id="specQ" placeholder="Find: family, sons, home, war…" aria-label="Find something specific connected to ${esc(nodeLabel(key))}"><button class="btn small" type="submit">Find</button></form>
+      ${readBtn()}
+      ${n?.auto && options(keyName(key)).length > 1 ? `<button class="btn small ghost" data-act="other">Different ${esc(displayName(entry(r)))}?</button>` : ''}
+      ${n?.off ? `<button class="btn small ghost" data-act="unmove">Put back</button>` : ''}
+      ${key !== T.root ? `<button class="btn small ghost" data-act="prune">Remove</button>` : ''}
+    </div><p class="err" id="specErr"></p>` : '';
+  status(`<div class="st-head"><b>${esc(nodeLabel(key))}</b>${famNote}<span class="st-desc">${s ? esc(s.desc) : ''}</span></div>${guessNote}${extra ? `<div class="st-note">${esc(extra)}</div>` : ''}${tools}`);
   $('specQ')?.addEventListener('input', () => { $('specErr').textContent = ''; });
   autosave();
 }
@@ -450,17 +615,37 @@ $('status').addEventListener('submit', ev => {
   const key = T.sel;
   const raw = ($('specQ')?.value || '').trim();
   if (!raw) { $('specErr').textContent = 'Enter what you’re looking for first'; return; }
-  const term = raw.toLowerCase();
-  const r = resolve(key);
-  const list = connections(key).filter(c => c.k.includes(term) || parasMentioning(r, c.k).some(p => p.t.toLowerCase().includes(term)));
-  const fresh = list.filter(c => !nodeForName(c.k));
-  if (!fresh.length) { $('specErr').textContent = `No connections are mentioned with “${raw}”. Try another word.`; return; }
-  const added = addConnections(key, list);
-  T.nodes[key].partial = true;
-  graph.select(key, crossLinksOf(key)); setTimeout(() => graph.focus(key), 60);
-  renderPanel(key, raw);
-  statusInfo(key, `Showing ${added} connection${added === 1 ? '' : 's'} mentioned with “${raw}”.`);
+  searchBranch(key, raw);
 });
+
+// "Something specific" grows its own branch: a search node with only the matching connections under it
+function searchBranch(key, raw) {
+  const found = findSpecific(key, raw);
+  if (!found.length) { $('specErr').textContent = `Nothing connected to ${nodeLabel(key)} matches “${raw}”. Try another word, like family, sons, home, or war.`; return; }
+  const qk = 'Q|' + key + '|' + raw.toLowerCase();
+  if (T.nodes[qk]) { select(qk); return; }
+  T.nodes[qk] = { par: key, exp: true, query: raw, hits: {}, links: [] };
+  const fresh = [];
+  for (const f of found) {
+    const existing = nodeForName(f.k) || (T.nodes[f.target] ? f.target : null);
+    if (existing) { T.nodes[qk].links.push(existing); continue; }
+    fresh.push(f);
+    T.nodes[qk].hits[f.target] = { why: f.why, n: f.hits.length };
+  }
+  if (fresh.length) addConnections(qk, fresh, key);
+  else graph.relayout([qk]);
+  T.nodes[qk].exp = true;
+  select(qk);
+  autosave();
+}
+
+function statusQuery(qk) {
+  const q = T.nodes[qk], par = q.par;
+  const kids = childrenOf(qk).filter(k => !k.startsWith('M|')).length;
+  const linked = (q.links || []).filter(l => T.nodes[l]).length;
+  status(`<b>${esc(nodeLabel(qk))}</b> in ${esc(nodeLabel(par))} — ${kids} result${kids === 1 ? '' : 's'}${linked ? `, plus ${linked} already in your tree (dashed arrows)` : ''}.
+    <div class="acts">${readBtn('Read matches')}<button class="btn small" data-act="prune">Remove search</button><button class="btn small" data-open-node="${esc(par)}">Back to ${esc(nodeLabel(par))}</button></div>`);
+}
 
 function prune(key) {
   const kill = new Set([key]);
@@ -477,6 +662,22 @@ function prune(key) {
 $('zIn').onclick = () => graph.zoomBy(1.3);
 $('zOut').onclick = () => graph.zoomBy(1 / 1.3);
 $('zFit').onclick = () => graph.fitAll();
+// hide / show the bottom tools and the Insight text (remembered between visits)
+function setStatusHidden(v) {
+  $('status').classList.toggle('down', v); $('btnStatusShow').hidden = !v;
+  try { localStorage.setItem('statusHidden', v ? '1' : '0'); } catch {}
+  if (T) setTimeout(() => graph.focus(T.sel || T.root), 420);
+}
+function setPanelHidden(v) {
+  $('panel').classList.toggle('hidden', v); $('btnPanelShow').hidden = !v || !wide();
+  try { localStorage.setItem('panelHidden', v ? '1' : '0'); } catch {}
+  if (T) setTimeout(() => graph.focus(T.sel || T.root), 520);
+}
+$('btnStatusHide').onclick = () => setStatusHidden(true);
+$('btnStatusShow').onclick = () => setStatusHidden(false);
+$('btnPanelHide').onclick = () => setPanelHidden(true);
+$('btnPanelShow').onclick = () => setPanelHidden(false);
+try { if (localStorage.getItem('statusHidden') === '1') setStatusHidden(true); if (localStorage.getItem('panelHidden') === '1') setPanelHidden(true); } catch {}
 $('btnLegend').onclick = () => { const o = $('legend').classList.toggle('open'); try { localStorage.setItem('legend', o ? '1' : '0'); } catch {} if (T) setTimeout(() => (T.sel ? graph.focus(T.sel) : graph.fitAll()), 50); };
 window.addEventListener('resize', () => { if (view === 'vTree' && T) $('btnPanel').hidden = wide(); });
 
@@ -506,6 +707,8 @@ function fadePanel(html) {
 
 // how two nodes are connected: passages in each entry that mention the other
 function renderEdgePanel(a, b) {
+  if (isQuery(a)) return renderQueryPanel(a, b);
+  if (isQuery(b)) return renderQueryPanel(b, a);
   const sides = [[a, b], [b, a]];
   const nameA = nodeLabel(a), nameB = nodeLabel(b);
   let h = `<div class="conn-head"><span class="conn-node ${nodeType(a)}">${esc(nameA)}</span><span class="conn-line"></span><span class="conn-node ${nodeType(b)}">${esc(nameB)}</span></div>
@@ -535,6 +738,35 @@ function renderEdgePanel(a, b) {
   $('panelBody').scrollTop = 0;
 }
 
+// matches for a search branch: the sentences in the parent entry that tie each result to the search
+function renderQueryPanel(qk, only) {
+  const q = T.nodes[qk]; const par = q.par; const pr = resolve(par);
+  const parsed = parseQuery(q.query);
+  const termRe = parsed.terms.length ? new RegExp('\\b(' + parsed.terms.map(reEsc).sort((x, y) => y.length - x.length).join('|') + ')\\b', 'gi') : null;
+  const results = (only ? [only] : [...childrenOf(qk), ...(q.links || [])]).filter(k => !k.startsWith('M|') && T.nodes[k]);
+  let h = `<p class="ip-name">${esc(nodeLabel(qk))}</p><p class="ip-sub">Search in ${esc(nodeLabel(par))} · ${results.length} result${results.length === 1 ? '' : 's'}</p>`;
+  if (parsed.kin.size) h += `<p class="hint">“${esc(q.query)}” also looks for family words such as ${esc([...parsed.kin].flatMap(k => KIN_WORDS[k]).slice(0, 6).join(', '))}.</p>`;
+  for (const k of results) {
+    const name = nodeLabel(k).replace(/\s+\d.*$/, '');
+    const rel = T.nodes[k]?.rel || q.hits?.[k]?.why;
+    h += `<div class="mcard conn"><div class="mh"><span class="mt">${esc(nodeLabel(k))}${rel ? ` <span class="fam-tag">${esc(rel)}</span>` : ''}</span><button class="link" data-open-node="${esc(k)}">Open</button></div>`;
+    let shown = 0;
+    if (pr) for (const p of parasMentioning(pr, keyName(k))) for (const s of sentencesOf(p.t)) {
+      if (shown >= 3 || !nameRe(name).test(s)) continue;
+      if (termRe && !termRe.test(s) && !(rel && s.toLowerCase().includes(rel))) { termRe.lastIndex = 0; continue; }
+      termRe && (termRe.lastIndex = 0);
+      let html = highlight(s, [name], '');
+      if (termRe) html = html.replace(termRe, '<mark class="term">$1</mark>');
+      h += `<p>${html}</p><div class="cite">${citeOf(entry(pr), sub(pr), p)} ${refChips(s)}</div>`;
+      shown++;
+    }
+    if (!shown && rel) h += `<p class="hint">Family: ${esc(rel)}.</p>`;
+    h += `</div>`;
+  }
+  fadePanel(h);
+  $('panelBody').scrollTop = 0;
+}
+
 let panelState = { key: null, shown: 15, term: '' };
 function renderPanel(key, term = '') {
   panelState = { key, shown: 15, term };
@@ -544,6 +776,7 @@ function renderPanel(key, term = '') {
 function drawPanel(animate = false) {
   const { key, term } = panelState;
   const put = html => animate ? fadePanel(html) : ($('panelBody').innerHTML = html);
+  if (isQuery(key)) return renderQueryPanel(key);
   if (key.startsWith('G|')) {
     const k = key.slice(2);
     const o = options(k);
@@ -558,7 +791,7 @@ function drawPanel(animate = false) {
   const name = displayName(e);
   let h = '';
   // when there's a parent, start with how this node connects to it
-  const par = T?.nodes[key]?.par;
+  const par = realParent(key);
   if (par && !par.startsWith('M|') && resolve(par)) {
     const pr = resolve(par);
     const back = parasMentioning(pr, nk);
@@ -747,7 +980,7 @@ $('filePdf2').onchange = ev => { const f = ev.target.files; importPdfs(f, $('imp
     if (src && ix && src.format === INDEX_FORMAT) { SRC = src; IX = prepareIndex(SRC, ix); }
   } catch (e) { console.error(e); }
   let lg = null; try { lg = localStorage.getItem('legend'); } catch {}
-  if (lg === '0' || (lg === null && !wide())) $('legend').classList.remove('open');
+  if (lg === '0' || (lg === null && window.innerWidth < 1280)) $('legend').classList.remove('open');
   window.__irt = { get T() { return T; }, graph, nodeLabel };
   show(SRC ? 'vHome' : 'vWelcome');
   // on this PC (localhost) skip the offline cache so every revision shows up right away

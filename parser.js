@@ -40,16 +40,40 @@ export function entryName(title) {
 }
 
 // ---------- classification ----------
-const PLACE_WORDS = /\b(city|cities|town|towns|village|villages|region|district|territory|mountain|mount|mountains|hill|hills|river|stream|valley|torrent valley|wadi|land|sea|lake|plain|wilderness|desert|island|site|place|country|kingdom|empire|province|spring|springs|well|location|encampment|camping site|port|harbor|fortress|nation|capital|settlement|area|border|boundary|inhabitants|inhabited|rivers|altar|pillar|pillars|pool|tower|gate)\b/i;
-const PERSON_WORDS = /\b(son|sons|daughter|daughters|wife|husband|father|mother|brother|sister|king|queen|prince|princess|priest|priests|levite|prophet|prophetess|chieftain|head of|descendant|descendants|grandson|granddaughter|ancestor|judge|official|servant|apostle|disciple|christian|warrior|mighty man|gatekeeper|singer|trumpeter|musician|leader|governor|ruler|scribe|benjamite|reubenite|gadite|danite|ephraimite|manassite|simeonite|levite|kohathite|merarite|gershonite|korahite|pharaoh|emperor|seer|nethinim|nephew|uncle|cousin|slave|eunuch|steward|commander|captain|firstborn|twin|man of|woman|man who|person|individual|ancestress|concubine|widow|maidservant|mother-in-law|father-in-law|son-in-law|nobleman|centurion|tetrarch|proconsul|high priest|craftsman|physician|inhabitant|virgin|youth|boy|girl|child)\b/i;
+// Person or place? Weigh the evidence in the opening of the entry instead of trusting the first keyword.
+const PL_FIRST = /\b(domain|realm|city|cities|town|towns|village|villages|region|district|territory|land|country|kingdom|empire|home|inhabitants|homeland|mountain|mount|mountains|hill|hills|river|stream|watercourse|valley|torrent valley|wadi|sea|lake|spring|springs|well|wilderness|desert|plain|plains|island|site|seaport|port|harbor|province|area|place|settlement|fortress|stronghold|location|encampment|camping site|capital|ford|pool|cave|forest|gate)\b/gi;
+const PE_FIRST = /\b(son|sons|daughter|daughters|wife|husband|father|mother|brother|sister|grandson|granddaughter|grandfather|king|kings|queen|prince|princess|priest|priests|levite|prophet|prophets|prophetess|apostles|judges|chieftain|sheik|descendant|ancestor|ancestress|forefather|progenitor|judge|official|servant|apostle|disciple|christian|warrior|mighty man|gatekeeper|singer|trumpeter|musician|leader|governor|ruler|scribe|benjamite|reubenite|gadite|danite|ephraimite|manassite|simeonite|kohathite|merarite|gershonite|korahite|judean|pharaoh|emperor|seer|nethinim|nephew|uncle|cousin|slave|eunuch|steward|commander|captain|firstborn|twin|man|woman|person|individual|concubine|widow|maidservant|mother-in-law|father-in-law|son-in-law|nobleman|centurion|tetrarch|proconsul|high priest|craftsman|physician|virgin|youth|boy|girl|child|angel|archangel|successor|founder|conqueror|harlot|prostitute|orphan|giant|giants|spy|spies|sorcerer|magician|deacon|elder|overseer|jewess|jew|horite|cushite|gileadite|hivite|edomite|moabite|ammonite|philistine|hittite|amorite|family head|headman|tribe|tribes|people|nation|descendants)\b/gi;
+const PL_FACTS = /\b(identified with|located|situated|lies (?:about|some|near|on|in|at)|\d+\s?km\b|\bmi\)|elevation|khirbet|tell? [a-z]|ruins|modern [A-Z]|(?:north|south|east|west|[NSEW]{1,3}) of\b|on the border|in the territory of|boundary|inhabited|seaport|caravan route)\b/gi;
+const PE_KIN = /\b((?:son|daughter|wife|father|mother|brother|sister|husband|grandson|descendant|forefather|ancestor)s? of|was born|died|married|reigned|prophesied|fathered|became father|begot)\b/gi;
+const PE_PRON = /\b(he|his|him|she|her|himself|herself)\b/gi;
+const count = (re, t, cap) => Math.min(cap, (t.match(re) || []).length);
+export function classifyScore(desc) {
+  const t = (desc || '').replace(/^\s*[(\[][^)\]]*[)\]]\.?\s*/, '');
+  const first = firstSentence(t);
+  const win = t.slice(0, 900);
+  let pl = 0, pe = 0;
+  const fp = first.match(PL_FIRST), fe = first.match(PE_FIRST);
+  if (fp) pl += 4 + Math.min(2, fp.length - 1);
+  if (fe) pe += 3 + Math.min(2, fe.length - 1);
+  // whichever kind of word the opening sentence leads with counts a little more
+  const ip = first.search(PL_FIRST), ie = first.search(PE_FIRST);
+  if (ip >= 0 && (ie < 0 || ip < ie)) pl += 1.5; else if (ie >= 0) pe += 1.5;
+  // what the entry says it IS in its first few words weighs most ("Son of…", "A city…", "The giant…")
+  const head = first.replace(/[“”‘’"]/g, '').split(/\s+/).slice(0, 6).join(' ');
+  const hp = head.search(PL_FIRST), he = head.search(PE_FIRST.source.includes('giant') ? PE_FIRST : PE_FIRST);
+  if (hp >= 0 && (he < 0 || hp < he)) pl += 3; else if (he >= 0) pe += 3;
+  pl += 1.5 * count(PL_FACTS, win, 4);
+  pe += 1.2 * count(PE_KIN, win, 4) + 0.35 * count(PE_PRON, win, 6);
+  return { pl, pe };
+}
 export function classify(desc, proper = false) {
-  const d = proper ? (desc || '').slice(0, 700) : firstSentence(desc || '').slice(0, 240);
-  if (/^(the|a|an)?\s*(hebrew|greek|aramaic|latin)\s+(word|term|noun|verb|expression)|^(the|this)\s+(word|term|expression)/i.test(d)) return 'other';
-  const pl = d.match(PLACE_WORDS), pe = d.match(PERSON_WORDS);
-  if (pl && pe) return pl.index < pe.index ? 'place' : 'person';
-  if (pl) return 'place';
-  if (pe) return 'person';
-  return proper ? 'person' : 'other';
+  const t = (desc || '');
+  const wordy = /^(the|a|an)?\s*(hebrew|greek|aramaic|latin)\s+(word|term|noun|verb|expression)|^(the|this)\s+(word|term|expression)/i.test(t);
+  if (wordy && !proper) return 'other';
+  // an entry that opens by discussing the word itself: judge by what follows
+  const { pl, pe } = wordy ? classifyScore(t.replace(/^[^.]*\.\s*/, '')) : classifyScore(t);
+  if (Math.max(pl, pe) < 2.5) return proper ? (pl > pe ? 'place' : 'person') : 'other';
+  return pl > pe ? 'place' : 'person';
 }
 
 // strip the pronunciation/meaning lead-in: "(Zech·a·ri·ah) [Jehovah Has Remembered]." / "(Gal·i·lee) [District], GALILEAN (Gal·i·le·an)."
@@ -314,10 +338,15 @@ export async function parseVolume(doc, onProgress = () => {}) {
       if (!e.subs.length) continue;
     }
     for (const s of e.subs) {
-      const lead = (s.paras[0]?.t || '').replace(/^[\s.,;:]+/, '');
-      s.desc = firstSentence(lead);
-      s.type = classify(lead);
-      if (s.type === 'other' && (/^\(/.test(e.intro) || s.n)) s.type = classify(lead, true);
+      let lead = (s.paras[0]?.t || '').replace(/^[\s.,;:]+/, '');
+      // numbered entries can open with their own meaning in brackets: "[Light]. ‘Father’ of Eliphal…"
+      if (s.n && /^[\[(]/.test(lead)) { const [, rest] = splitIntro(lead); if (rest) lead = rest; }
+      const body = s.paras.slice(0, 3).map(p => p.t).join(' ');
+      s.desc = firstSentence(lead) || firstSentence(body);
+      const proper = /^\(/.test(e.intro) || !!s.n;
+      s.type = classify(lead.length > 60 ? lead : body, proper);
+      const sc = classifyScore(lead.length > 60 ? lead : body);
+      s.margin = Math.abs(sc.pl - sc.pe);
     }
     if (/LOCATIONS ON MAP|^MAP\b/.test(e.title)) continue;
     // a proper name is written with a capital inside sentences; topics ("ark", "brother-in-law marriage") are not
@@ -330,7 +359,7 @@ export async function parseVolume(doc, onProgress = () => {}) {
       const upper = (all.match(new RegExp('[a-z,;:’)]\\s+' + esc + '\\b', 'g')) || []).length;
       if (!re.test(all) || lower > upper) e.subs.forEach(s => (s.type = 'other'));
     }
-    const fix = { SATAN: 'person', ARK: 'other' }[e.title];
+    const fix = { SATAN: 'person', ARK: 'other', BEHEMOTH: 'other', LEVIATHAN: 'other' }[e.title];
     if (fix) e.subs.forEach(s => (s.type = fix));
     if (/\b(BOOKS? OF|LETTERS? (TO|OF)|GOOD NEWS|ACCORDING TO)\b/.test(e.title)) e.subs.forEach(s => (s.type = 'other')); // "RUTH, BOOK OF" etc.
     out.push(e);
@@ -339,7 +368,7 @@ export async function parseVolume(doc, onProgress = () => {}) {
 }
 
 // ---------- building the search index ----------
-export const INDEX_FORMAT = 4;
+export const INDEX_FORMAT = 5;
 const GEO_NEXT = new Set(['River', 'Valley', 'Sea', 'Mountains', 'Mountain', 'Desert', 'Wilderness', 'Gate', 'Plain', 'Plains', 'Brook', 'Pool', 'Region', 'Basin', 'Rift', 'Range', 'Lake', 'Gulf', 'Bay', 'Road', 'Highway', 'Valley’s', 'Christ', 'Scriptures']);
 const GEO_PREV = new Set(['Mount', 'Lake', 'Sea', 'River', 'King', 'Queen']);
 const STOP = new Set(['greek', 'christian', 'christians', 'father', 'mother', 'brother', 'sister', 'roman', 'romans', 'kingdom', 'revelation', 'sea', 'river', 'valley', 'exodus', 'messiah', 'high priest', 'pentecost', 'christian greek scriptures', 'greek scriptures', 'christ', 'jehovah', 'book', 'god', 'hebrew scriptures', 'spirit', 'heaven', 'earth', 'temple', 'angel', 'devil', 'prophet', 'priest', 'woman', 'name', 'word', 'bible', 'scriptures', 'hebrew', 'aramaic', 'latin', 'gentile', 'gentiles', 'jew', 'jews', 'friend', 'servant', 'slave', 'city', 'land', 'mount', 'mountain', 'wilderness', 'desert', 'on', 'so', 'no', 'in', 'at', 'he', 'me', 'am', 'as', 'be', 'is', 'it', 'or', 'the', 'will', 'hope', 'joy', 'love', 'life', 'god', 'man', 'king', 'lord', 'son', 'law', 'all', 'one', 'see', 'this', 'that', 'then', 'they', 'there', 'thus', 'but', 'when', 'what', 'some', 'while', 'how', 'here', 'heb', 'gr', 'lat', 'compare']);
@@ -377,6 +406,41 @@ export function buildIndex(volumes) {
     const tt = si >= 0 ? entries[ti].subs[si].type : entries[ti].subs[0].type;
     if ((tt === 'person' || tt === 'place') && !names.has(k) && k.length > 1 && !STOP.has(k)) names.set(k, [ti]);
   });
+  // Settle unclear person/place calls by how the rest of Insight uses the name:
+  // "in Gath", "the city of Gath", "king of Gath" read as a place; "Gath’s son", "Gath said" as a person.
+  const weak = new Map();
+  entries.forEach((e, i) => {
+    if (e.subs.length !== 1 || e.subs[0].n) return;
+    const s0 = e.subs[0];
+    if (['SATAN', 'BEHEMOTH', 'LEVIATHAN'].includes(e.title)) return;
+    if ((s0.type === 'person' || s0.type === 'place') && (s0.margin ?? 99) < 3.5) weak.set(nameKey(e.name), { i, pl: 0, pe: 0 });
+  });
+  if (weak.size) {
+    const PREP = new Set(['in', 'at', 'to', 'from', 'near', 'toward', 'into', 'through', 'around', 'across', 'via', 'within', 'outside', 'reached', 'entered', 'left', 'inhabitants', 'out']);
+    const PLOF = new Set(['city', 'land', 'region', 'territory', 'mountains', 'mountain', 'wilderness', 'king', 'kings', 'plains', 'people', 'men', 'gate', 'walls', 'district', 'vicinity', 'ruins', 'site']);
+    const PEOF = new Set(['son', 'sons', 'daughter', 'daughters', 'wife', 'father', 'mother', 'brother', 'sister', 'house', 'descendants', 'servant', 'husband']);
+    const VERB = new Set(['said', 'went', 'answered', 'replied', 'told', 'asked', 'married', 'died', 'reigned', 'became', 'fathered', 'prayed', 'prophesied', 'wept', 'sent', 'fled', 'returned', 'took', 'gave']);
+    for (const e of entries) for (const s of e.subs) for (const p of s.paras) {
+      const w = p.t.replace(/[,;:.!?()\[\]—–“”"]/g, ' | ').match(/\||[A-Za-z][A-Za-z’'\-]*/g) || [];
+      for (let i = 0; i < w.length; i++) {
+        if (!/^[A-Z]/.test(w[i])) continue;
+        const base = w[i].replace(/’s$|'s$/, '');
+        const v = weak.get(nameKey(base)); if (!v) continue;
+        const p1 = (w[i - 1] || '').toLowerCase(), p2 = (w[i - 2] || '').toLowerCase(), n1 = (w[i + 1] || '').toLowerCase();
+        if (PREP.has(p1)) v.pl++;
+        if (p1 === 'of' && PLOF.has(p2)) v.pl += 1.5;
+        if (p1 === 'of' && PEOF.has(p2)) v.pe += 1.5;
+        if (/’s$|'s$/.test(w[i]) && PEOF.has(n1)) v.pe += 1.5;
+        if (VERB.has(n1)) v.pe++;
+        if (['king', 'prophet', 'priest', 'apostle', 'governor'].includes(p1)) v.pe++;
+      }
+    }
+    for (const v of weak.values()) {
+      const tot = v.pl + v.pe, s0 = entries[v.i].subs[0];
+      if (tot >= 4 && v.pl / tot >= 0.75 && s0.type === 'person') s0.type = 'place';
+      else if (tot >= 4 && v.pe / tot >= 0.75 && s0.type === 'place') s0.type = 'person';
+    }
+  }
   const maxWords = Math.max(...[...names.keys()].map(k => k.split(' ').length));
 
   // scan paragraphs for names

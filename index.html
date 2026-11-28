@@ -77,22 +77,30 @@
       <div id="legend" class="legend glass open" aria-label="Legend">
         <div class="lg-title">Legend</div>
         <div class="lg-row"><span class="lg-orb person"></span>Person</div>
+        <div class="lg-row"><span class="lg-orb family"></span>Family member</div>
         <div class="lg-row"><span class="lg-orb place"></span>Place</div>
         <div class="lg-row"><span class="lg-orb other"></span>Topic or other entry</div>
         <div class="lg-row"><span class="lg-orb person dashed"></span>Shared name: tap to choose which</div>
         <div class="lg-row"><span class="lg-badge">+12</span>Connections not branched out yet</div>
         <div class="lg-row"><span class="lg-orb more">+8</span>More connections: tap to add</div>
+        <div class="lg-row"><span class="lg-orb query"></span>Search branch (Find)</div>
         <div class="lg-row"><span class="lg-line solid"></span>Branch: tap to see how they connect</div>
         <div class="lg-row"><span class="lg-line dotted"></span>Also mentioned with the selected entry</div>
         <div class="lg-row"><span class="lg-orb missing dashed"></span>Not found in the loaded printing</div>
         <div class="lg-row"><span class="lg-orb sel"></span>Selected (red ring)</div>
         <div class="lg-tip">Drag a circle to move it. Its branches move with it.<br>Double-click a circle to branch out.</div>
       </div>
-      <div id="status" class="status glass" aria-live="polite"></div>
+      <div id="status" class="status glass" aria-live="polite">
+        <button id="btnStatusHide" class="hide-btn" aria-label="Hide tools" title="Hide tools"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+        <div id="statusBody"></div>
+      </div>
+      <button id="btnStatusShow" class="tab-btn tab-bottom" aria-label="Show tools" hidden><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg><span id="statusTabLabel">Tools</span></button>
+      <button id="btnPanelShow" class="tab-btn tab-right" aria-label="Show Insight text" hidden><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg><span>Insight</span></button>
     </div>
     <aside id="panel" class="panel glass" aria-label="Insight on the Scriptures">
       <div class="panel-head">
         <span class="panel-title">Insight on the Scriptures</span>
+        <button id="btnPanelHide" class="icon-btn small" aria-label="Hide Insight text" title="Hide Insight text"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
         <button id="btnPanelClose" class="icon-btn small" aria-label="Close panel"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
       <div id="panelBody" class="panel-body"></div>

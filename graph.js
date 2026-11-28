@@ -5,6 +5,8 @@
 const TAU = Math.PI * 2;
 const PALETTE = {
   person: { fill: '#1f5d82', ink: '#1f5d82' },
+  family: { fill: '#d6407f', ink: '#c2306c' },
+  query: { fill: '#a02b3a', ink: '#a02b3a' },
   place: { fill: '#4a8b3c', ink: '#3f7a33' },
   other: { fill: '#ef8a1e', ink: '#d0730f' },
   more: { fill: '#9a9a9a', ink: '#4a4a4a' },
@@ -43,9 +45,10 @@ export function createGraph(canvas, opts) {
   const kids = () => {
     const m = new Map();
     for (const k in T.nodes) { const p = T.nodes[k].par; if (p && T.nodes[p]) { if (!m.has(p)) m.set(p, []); m.get(p).push(k); } }
+    if (opts.group) for (const [, l] of m) l.sort((a, b) => opts.group(a) - opts.group(b)); // stable: keeps order within a group
     return m;
   };
-  const radiusOf = k => k === T.root ? 30 : k.startsWith('M|') ? 15 : 20;
+  const radiusOf = k => k === T.root ? 30 : k.startsWith('M|') ? 15 : k.startsWith('Q|') ? 16 : 20;
 
   // ---------- radial layout: every node owns an angular wedge, so branches can't cross
   function layout() {
@@ -168,6 +171,8 @@ export function createGraph(canvas, opts) {
   function colorOf(k) {
     const f = opts.flags(k);
     if (f.more) return PALETTE.more;
+    if (f.query) return PALETTE.query;
+    if (f.family) return PALETTE.family;
     if (f.missing) return PALETTE.missing;
     return PALETTE[opts.type(k)] || PALETTE.other;
   }
@@ -182,6 +187,9 @@ export function createGraph(canvas, opts) {
   }
   const lifted = new Map();
   const pt = k => lifted.get(k) || (() => { const d = disp.get(k); const [x, y] = toScreen(d.x, d.y); return [x, y]; })();
+  const strokeW = k => Math.max(2, (k === T.root ? 5 : 3.4) * clamp(cam.z, 0.5, 1.2));
+  let keep = null; // nodes left at full strength while a search branch is isolated
+  const dim = k => (keep && !keep.has(k) ? 0.18 : 1);
   const depthOf = k => { let n = 0, c = T.nodes[k]?.par; while (c) { n++; c = T.nodes[c]?.par; } return n; };
 
   function drawTree(now) {
@@ -190,28 +198,19 @@ export function createGraph(canvas, opts) {
     const z = cam.z;
     lifted.clear();
     for (const [k, d] of disp) { const [x, y] = toScreen(d.x, d.y); lifted.set(k, [x, y]); }
-    // branches: solid charcoal limbs that taper from trunk to twig
-    ctx.save();
+    keep = opts.isolate ? opts.isolate(sel) : null;
+    // branches: the same weight as the circles' outline, in solid charcoal
+    ctx.save(); ctx.lineCap = 'round';
     for (const [c] of disp) {
       const p = T.nodes[c].par; if (!p || !disp.get(p)) continue;
       const g = grow.get(c); if (g <= 0) continue;
       const [x1, y1] = pt(p), [x2f, y2f] = pt(c);
       const x2 = x1 + (x2f - x1) * g, y2 = y1 + (y2f - y1) * g;
       const isSel = selEdge && ((selEdge[0] === p && selEdge[1] === c) || (selEdge[0] === c && selEdge[1] === p));
-      const dp = depthOf(p);
-      const w1 = Math.max(1.6, (10 / (1 + dp * 0.9)) * clamp(z, 0.35, 1.2));
-      const w2 = Math.max(1, w1 * 0.38);
-      const ang = Math.atan2(y2 - y1, x2 - x1), nx = -Math.sin(ang), ny = Math.cos(ang);
-      // a slight organic bend
-      const bend = ((c.length * 13) % 7 - 3) * 2.2 * clamp(z, 0.4, 1);
-      const mx = (x1 + x2) / 2 + nx * bend, my = (y1 + y2) / 2 + ny * bend;
-      ctx.fillStyle = isSel ? PALETTE.accent : PALETTE.trunk;
-      ctx.beginPath();
-      ctx.moveTo(x1 + nx * w1 / 2, y1 + ny * w1 / 2);
-      ctx.quadraticCurveTo(mx + nx * (w1 + w2) / 4, my + ny * (w1 + w2) / 4, x2 + nx * w2 / 2, y2 + ny * w2 / 2);
-      ctx.lineTo(x2 - nx * w2 / 2, y2 - ny * w2 / 2);
-      ctx.quadraticCurveTo(mx - nx * (w1 + w2) / 4, my - ny * (w1 + w2) / 4, x1 - nx * w1 / 2, y1 - ny * w1 / 2);
-      ctx.closePath(); ctx.fill();
+      ctx.globalAlpha = Math.min(dim(c), dim(p));
+      ctx.strokeStyle = isSel ? PALETTE.accent : c.startsWith('Q|') || p.startsWith('Q|') ? PALETTE.accent : PALETTE.trunk;
+      ctx.lineWidth = strokeW(c === T.root ? T.root : c);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
     }
     ctx.restore();
     // cross-links: thin dashed leader lines with an arrowhead, like an infographic callout
@@ -267,16 +266,22 @@ export function createGraph(canvas, opts) {
     if (x < -r * 4 || y < -r * 4 || x > W + r * 4 || y > H + r * 4) return;
     const L = r; // ring radius
     ctx.save();
-    ctx.globalAlpha = g;
+    ctx.globalAlpha = g * dim(k);
     if (f.more) {
       ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#b8b8b8'; ctx.lineWidth = 1.4;
       ctx.setLineDash([3, 3]);
       ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = '#3a3a3a'; ctx.font = `700 ${Math.max(9, 12 * cam.z)}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText('+' + f.more, x, y + 0.5);
+    } else if (f.query) {
+      // a search branch: solid red circle with a small magnifier
+      ctx.fillStyle = col.fill; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(1.4, 2 * cam.z); ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(x - r * 0.12, y - r * 0.12, r * 0.38, 0, TAU); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x + r * 0.16, y + r * 0.16); ctx.lineTo(x + r * 0.48, y + r * 0.48); ctx.stroke();
     } else {
       // an empty circle in the entry's color (filled with the page color so branches stop at the rim)
-      const lw = Math.max(2, (k === T.root ? 5 : 3.4) * clamp(cam.z, 0.5, 1.2));
+      const lw = strokeW(k);
       ctx.fillStyle = '#f2f2f2';
       ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
       ctx.strokeStyle = col.fill; ctx.lineWidth = lw;
@@ -315,7 +320,7 @@ export function createGraph(canvas, opts) {
     const text = opts.label(k).toUpperCase();
     const col = colorOf(k);
     ctx.save();
-    ctx.globalAlpha = clamp((g - 0.15) / 0.6, 0, 1);
+    ctx.globalAlpha = clamp((g - 0.15) / 0.6, 0, 1) * dim(k);
     ctx.font = `700 ${size}px ${FONT}`;
     if ('letterSpacing' in ctx) ctx.letterSpacing = `${(size * 0.06).toFixed(1)}px`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';

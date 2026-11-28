@@ -281,3 +281,58 @@ mark{background:rgba(239,138,30,.22);color:inherit}
 .lg-orb.sel{border-color:var(--navy);outline:2px solid var(--crimson);outline-offset:3px}
 .lg-orb.more{border:0;background:#fff!important}
 .welcome-art .n-person{fill:#f2f2f2;stroke:var(--navy);stroke-width:3}.welcome-art .n-place{fill:#f2f2f2;stroke:var(--green);stroke-width:3}
+
+/* ===================== 0.6 · compact tools, hide buttons, family ===================== */
+:root{--pink:#d6407f}
+/* bottom tools: compact card on the left, slides down out of the way */
+.status{left:12px;right:auto;width:min(820px,calc(100% - 24px));bottom:calc(10px + var(--safe-b));padding:8px 44px 8px 12px;font-size:13px;max-height:34vh;border-radius:14px;transition:transform .6s var(--slow),opacity .6s var(--slow)}
+.status.down{transform:translateY(calc(100% + 30px));opacity:0;pointer-events:none}
+.st-head{display:flex;align-items:baseline;gap:8px;min-width:0}
+.st-head b{white-space:nowrap}
+.st-desc{color:var(--ink-2);overflow:hidden;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;min-width:0}
+.st-note{font-size:12.5px;color:var(--ink-2);margin-top:3px}
+.status .acts{gap:6px;margin-top:7px;align-items:center}
+.status .btn.small{height:30px;padding:0 11px;font-size:12.5px}
+.status .btn.small.primary{font-size:11.5px}
+.status .btn.ghost{border-color:transparent;background:transparent;color:var(--ink-2)}
+.status .btn.ghost:hover{background:#f2f2f2;color:var(--ink)}
+.status .spec{display:flex;gap:4px;align-items:center;flex:1 1 220px;max-width:330px}
+.status .spec input{height:30px;font-size:13px;padding:0 10px;border-radius:999px}
+.status .err{min-height:0;margin:3px 0 0;font-size:12.5px}
+.status .err:empty{display:none}
+.status .q{margin:6px 0 4px}
+.status .list-row{padding:7px 4px}
+.hide-btn{position:absolute;top:6px;right:6px;width:30px;height:30px;border:0;border-radius:8px;background:transparent;cursor:pointer;color:var(--ink-2);display:flex;align-items:center;justify-content:center}
+.hide-btn:hover{background:#f0f0f0;color:var(--ink)}
+.hide-btn svg,.tab-btn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.tab-btn{position:absolute;z-index:5;display:flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer;font:600 12px var(--font);text-transform:uppercase;letter-spacing:.04em;box-shadow:0 2px 10px rgba(0,0,0,.08);animation:softIn .5s var(--slow) both}
+.tab-btn:hover{background:#fafafa}
+.tab-bottom{left:12px;bottom:calc(10px + var(--safe-b));height:34px;padding:0 14px 0 10px;border-radius:999px;max-width:60%}
+.tab-bottom span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tab-right{right:0;top:50%;transform:translateY(-50%);height:auto;padding:12px 8px;border-radius:10px 0 0 10px;flex-direction:column;border-right:0}
+.tab-right span{writing-mode:vertical-rl;transform:rotate(180deg)}
+/* right panel: narrower, smaller type, slides away to the right */
+.panel{width:min(400px,34vw);transition:width .6s var(--slow),opacity .5s var(--slow)}
+.panel.hidden{width:0;opacity:0;border-width:0;overflow:hidden}
+.panel-head{padding:4px 6px 4px 14px}
+.panel-head .icon-btn.small{width:32px;height:32px}
+.panel-body{padding:12px 14px calc(20px + var(--safe-b))}
+.ip-name{font-size:21px}
+.ip-sub{font-size:12px}
+.ip-sec{margin:16px 0 6px;font-size:12px}
+.ip-h{font-size:12.5px;margin:14px 0 4px}
+.ip-para{margin:0 0 10px}
+.ip-para p,.mcard p,.conn-mini p{font-size:13.5px;line-height:1.62}
+.mcard{padding:9px 11px;margin-bottom:8px}
+.conn-mini{padding:9px 11px;margin-bottom:12px}
+.cite{font-size:11px;margin-top:4px}
+@media (min-width:761px){#btnPanelHide{display:inline-flex}}
+@media (max-width:760px){#btnPanelHide{display:none}.status{padding-right:40px}}
+@media (min-width:761px) and (max-width:1400px){.panel{width:min(360px,33vw)}}
+/* family and search */
+.fam-tag{display:inline-block;font-size:10.5px;font-weight:700;color:#fff;background:var(--pink);border-radius:4px;padding:1px 6px;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}
+mark.term{background:rgba(160,43,58,.16);color:#7a1f2b;font-weight:600}
+.lg-orb.family{border-color:var(--pink)}
+.lg-orb.query{background:var(--crimson)!important;border-color:var(--crimson)}
+.dot.family{border-color:var(--pink)}
+.status.down,.status.down.fade{animation:none!important;transform:translateY(calc(100% + 30px))}
