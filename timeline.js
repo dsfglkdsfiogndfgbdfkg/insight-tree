@@ -24,38 +24,40 @@ export const fmtSpan = (f, t) => {
 export function createTimeline(els, opts) {
   // els: stage, canvas, chips, info; opts: onSelect(item), colorOf
   const ctx = els.canvas.getContext('2d');
-  let subject = null, items = [], on = new Set(), showEvents = true;
+  const compact = !!opts.compact;   // docked under the tree: everything in the tree is shown, smaller bands
+  let subject = null, items = [], on = new Set(), showEvents = !compact;
   let ppy = 1, cx = -1000, scrollY = 0;          // pixels per year, centre year (astronomical), vertical scroll
   let raf = 0, anim = null, vel = 0, sel = null, born = new Map();
   let rows = [], hits = [], packedFor = null;
 
   const W = () => els.stage.clientWidth, H = () => els.stage.clientHeight;
-  const AXIS_H = 46, POWER_H = 30, TOP = 50, EV_LEVEL = 68, EVENT_H = () => (showEvents ? (H() > 560 ? 2 : 1) * EV_LEVEL + 12 : 0);
+  const AXIS_H = compact ? 38 : 46, POWER_H = compact ? 22 : 30, TOP = compact ? 34 : 50, EV_LEVEL = 68, EVENT_H = () => (showEvents ? (H() > 560 ? 2 : 1) * EV_LEVEL + 12 : 0);
   const axisY = () => H() - AXIS_H - POWER_H;
   const X = a => (a - cx) * ppy + W() / 2;
   const yearAt = x => (x - W() / 2) / ppy + cx;
 
   // ------------------------------------------------ data
   function set(subj, list) {
-    subject = subj; items = list; sel = null; on = new Set(); born = new Map(); scrollY = 0;
+    subject = subj; items = list; sel = null; on = compact ? new Set(ORDER) : new Set(); born = new Map(); scrollY = 0;
     born.set(subject.key, performance.now());
     renderChips();
     // start a little way off and glide to the subject, so the years roll past
     const span = Math.max(60, astro(subject.to) - astro(subject.from));
     const target = { ppy: clampP(W() * 0.32 / span), cx: (astro(subject.from) + astro(subject.to)) / 2 };
     ppy = target.ppy * 0.55; cx = target.cx - (W() / ppy) * 0.9;
-    glide(target, 1800);
+    glide(target, 3200);
     packedFor = null;
     info(subject);
   }
   function renderChips() {
+    if (!els.chips) return;
     const count = id => items.filter(i => i.cat === id).length;
     els.chips.innerHTML = `<span class="tl-chip-label">Show around ${esc(subject.label)}:</span>` +
       ORDER.filter(id => count(id)).map(id => `<button class="btn small tl-chip${on.has(id) ? ' on' : ''}" data-cat="${id}"><span class="cdot ${id}"></span>${esc(opts.catLabel(id))} ${count(id)}</button>`).join('') +
       `<button class="btn small tl-chip${showEvents ? ' on' : ''}" data-cat="events"><span class="cdot time"></span>Key events</button>` +
       (ORDER.some(id => count(id)) ? '' : '<span class="tl-chip-label">No dated connections found for this entry.</span>');
   }
-  els.chips.addEventListener('click', ev => {
+  els.chips?.addEventListener('click', ev => {
     const b = ev.target.closest('[data-cat]'); if (!b) return;
     const id = b.dataset.cat;
     if (id === 'events') showEvents = !showEvents;
@@ -94,11 +96,11 @@ export function createTimeline(els, opts) {
     raf = 0;
     let more = false;
     if (anim) {
-      const f = Math.min(1, (t - anim.t0) / anim.dur), e = f < 0.5 ? 4 * f * f * f : 1 - Math.pow(-2 * f + 2, 3) / 2;
+      const f = Math.min(1, (t - anim.t0) / anim.dur), e = 0.5 - Math.cos(Math.PI * f) / 2; // gentle start and stop
       ppy = Math.exp(Math.log(anim.from.ppy) + (Math.log(anim.to.ppy) - Math.log(anim.from.ppy)) * e);
       cx = anim.from.cx + (anim.to.cx - anim.from.cx) * e;
       if (f >= 1) anim = null; else more = true;
-    } else if (Math.abs(vel) > 0.02) { cx -= vel / ppy * 16; vel *= 0.93; more = true; }  // momentum after a swipe
+    }
     draw(t);
     for (const [, b] of born) if (t - b < 900) more = true;
     if (more) kick();
@@ -113,9 +115,10 @@ export function createTimeline(els, opts) {
     pack();
     hits = [];
     // the date bar sits just under the last row, so there's no empty band when only a few rows are on
-    const evH = EVENT_H(), rowTop = TOP + 18, rowH = 38;
+    // the year bar stays at the bottom; the rows sit just above the events instead of up under the eras
+    const evH = EVENT_H(), rowH = 38, aY = axisY(), rowBottom = aY - evH - 6;
     const contentH = rows.length * rowH + 22;
-    const aY = Math.min(axisY(), rowTop + contentH + evH + 6), rowBottom = aY - evH - 6;
+    const rowTop = Math.max(TOP + 18, rowBottom - contentH);
     // eras: names over dashed brackets
     ctx.save();
     ctx.font = `600 14px ${FONT}`; ctx.textAlign = 'center';
@@ -126,8 +129,8 @@ export function createTimeline(els, opts) {
       ctx.beginPath(); ctx.moveTo(x0, TOP + 14); ctx.lineTo(x0, TOP + 4); ctx.quadraticCurveTo(x0, TOP, x0 + 4, TOP); ctx.lineTo(x1 - 4, TOP); ctx.quadraticCurveTo(x1, TOP, x1, TOP + 4); ctx.lineTo(x1, TOP + 14); ctx.stroke();
       ctx.setLineDash([]);
       const lx = Math.min(Math.max((x0 + x1) / 2, Math.max(x0, 0) + 70), Math.min(x1, w) - 70);
-      const tw = ctx.measureText(e.label).width;
-      if (Math.min(x1, w) - Math.max(x0, 0) > tw + 24) { ctx.fillStyle = '#3d4f5c'; ctx.fillText(e.label, Math.min(Math.max(lx, Math.max(x0, 0) + tw / 2 + 8), Math.min(x1, w) - tw / 2 - 8), TOP - 10); }
+      const tw = ctx.measureText(e.label).width, right = Math.min(x1, w - 76); // leave room for the zoom buttons
+      if (right - Math.max(x0, 0) > tw + 24) { ctx.fillStyle = '#3d4f5c'; ctx.fillText(e.label, Math.min(Math.max(lx, Math.max(x0, 0) + tw / 2 + 8), right - tw / 2 - 8), TOP - 10); }
     }
     ctx.restore();
     // rows of bars
@@ -188,9 +191,10 @@ export function createTimeline(els, opts) {
     ctx.font = `600 12px ${FONT}`;
     for (const e of vis) {
       const wd = Math.max(ctx.measureText(e.label).width, 40) + 18;
-      const lv = levels.findIndex(end => end < e.x - wd / 2);
+      e.tx = Math.min(Math.max(e.x, wd / 2 + 4), w - wd / 2 - 4); // labels stay on screen at the edges
+      const lv = levels.findIndex(end => end < e.tx - wd / 2);
       if (lv < 0) continue;                       // no room at this zoom: zoom in to see it
-      levels[lv] = e.x + wd / 2;
+      levels[lv] = e.tx + wd / 2;
       e.lv = lv; e.wd = wd;
     }
     for (const e of vis) {
@@ -202,9 +206,10 @@ export function createTimeline(els, opts) {
       ctx.fillStyle = '#fff'; ctx.strokeStyle = fill; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(e.x, cy, r, 0, 7); ctx.fill(); ctx.stroke();
       ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(e.x, cy, 5, 0, 7); ctx.fill();
       ctx.textAlign = 'center';
-      ctx.fillStyle = SOFT; ctx.font = `500 11px ${FONT}`; ctx.fillText((e.approx ? 'c. ' : '') + fmtYear(e.y, e.y > 0), e.x, cy + r + 13);
-      ctx.fillStyle = ink; ctx.font = `600 12px ${FONT}`; ctx.fillText(e.label, e.x, cy + r + 27);
-      hits.push({ x0: e.x - e.wd / 2, x1: e.x + e.wd / 2, y0: cy - r, y1: cy + r + 30, event: e });
+      const tx = e.tx;
+      ctx.fillStyle = SOFT; ctx.font = `500 11px ${FONT}`; ctx.fillText((e.approx ? 'c. ' : '') + fmtYear(e.y, e.y > 0), tx, cy + r + 13);
+      ctx.fillStyle = ink; ctx.font = `600 12px ${FONT}`; ctx.fillText(e.label, tx, cy + r + 27);
+      hits.push({ x0: e.tx - e.wd / 2, x1: e.tx + e.wd / 2, y0: cy - r, y1: cy + r + 30, event: e });
     }
     ctx.textAlign = 'left';
   }
@@ -225,7 +230,7 @@ export function createTimeline(els, opts) {
       if (x > w + 40) break;
       if (x < -40) continue;
       ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.fillRect(x, aY, 1, 7);
-      ctx.fillStyle = '#ffffff'; ctx.fillText(yy < 0 ? String(-yy) : String(yy), x, aY + 28);
+      ctx.fillStyle = '#ffffff'; ctx.fillText(yy < 0 ? String(-yy) : String(yy), x, aY + (compact ? 24 : 28));
     }
     // the subject's place on the scale
     const sx0 = X(astro(subject.from)), sx1 = X(astro(subject.to) + 1);
@@ -244,19 +249,19 @@ export function createTimeline(els, opts) {
       const lx = Math.max(x0 + 8, 8), room = Math.min(x1, w) - lx - 8;
       const full = 'WORLD POWER: ' + p.label;
       const txt = ctx.measureText(full).width <= room ? full : ctx.measureText(p.label).width <= room ? p.label : '';
-      if (txt) ctx.fillText(txt, lx, pY + 19);
+      if (txt) ctx.fillText(txt, lx, pY + (compact ? 15 : 19));
       ctx.restore();
     });
     ctx.font = `600 11px ${FONT}`; ctx.textAlign = 'right';
     const nw = ctx.measureText(note).width + 16;
-    ctx.fillStyle = '#ffffff'; ctx.fillRect(w - nw - 6, pY + 5, nw, POWER_H - 10);
-    ctx.fillStyle = ACCENT; ctx.fillText(note, w - 14, pY + 19); ctx.textAlign = 'left';
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(w - nw - 6, pY + 3, nw, POWER_H - 6);
+    ctx.fillStyle = ACCENT; ctx.fillText(note, w - 14, pY + (compact ? 15 : 19)); ctx.textAlign = 'left';
   }
   function round(x, y, w, h, r) { r = Math.min(r, w / 2, h / 2); ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
 
   // ------------------------------------------------ view changes
   const clampP = p => Math.max(0.02, Math.min(60, p));
-  function glide(to, dur = 900) { anim = { from: { ppy, cx }, to: { ppy: clampP(to.ppy), cx: to.cx }, t0: performance.now(), dur }; vel = 0; kick(); }
+  function glide(to, dur = 1500) { anim = { from: { ppy, cx }, to: { ppy: clampP(to.ppy), cx: to.cx }, t0: performance.now(), dur }; vel = 0; kick(); }
   function zoomAt(f, sx = W() / 2) {
     const a = yearAt(sx); ppy = clampP(ppy * f); cx = a - (sx - W() / 2) / ppy; packedFor = null; kick();
   }
@@ -277,6 +282,7 @@ export function createTimeline(els, opts) {
 
   // ------------------------------------------------ info card
   function info(it, tick, event) {
+    if (!els.info) return;
     if (event) {
       els.info.innerHTML = `<div class="st-head"><b>${esc(event.label)}</b><span class="st-desc">${event.approx ? 'About ' : ''}${fmtYear(event.y, true)}</span></div>`;
       return;
@@ -292,7 +298,7 @@ export function createTimeline(els, opts) {
         <button class="btn small ghost" data-tl="fit">Whole view</button>
       </div>`;
   }
-  els.info.addEventListener('click', ev => {
+  els.info?.addEventListener('click', ev => {
     const b = ev.target.closest('[data-tl]'); if (!b) return;
     const it = sel || subject;
     if (b.dataset.tl === 'center') centerOn(it);
@@ -321,7 +327,6 @@ export function createTimeline(els, opts) {
     if (Math.hypot(dx, dy) > 6) g.moved = true;
     if (g.moved && !g.pinch) {
       cx = g.cx - dx / ppy; scrollY = g.sy - dy;
-      const now = performance.now(); vel = (ev.clientX - lastX) / Math.max(8, now - lastT) * 16 * 0.6 + vel * 0.4; lastX = ev.clientX; lastT = now;
       kick();
     }
   });
@@ -333,7 +338,7 @@ export function createTimeline(els, opts) {
       if (h?.event) info(null, null, h.event);
       else if (h) { sel = h.item === subject ? null : h.item; info(h.item, h.tick); opts.onSelect?.(h.item); kick(); }
       vel = 0;
-    } else if (g && !g.pinch && performance.now() - lastT > 80) vel = 0;
+    }
     if (!ptrs.size) g = null; else if (g?.pinch) g = null;
     kick();
   };
@@ -348,8 +353,31 @@ export function createTimeline(els, opts) {
   }, { passive: false });
   new ResizeObserver(() => { packedFor = null; kick(); }).observe(els.stage);
 
+  // keep the same view while the tree grows: new bars grow in, removed ones disappear
+  function update(subj, list) {
+    if (!subject || subj.key !== subject.key) { set(subj, list); return; }
+    const t0 = performance.now(), old = new Set(items.map(i => i.key));
+    list.forEach((i, n) => { if (!old.has(i.key)) born.set(i.key, t0 + n * 30); });
+    subject = { ...subject, ...subj }; items = list;
+    if (sel && !items.some(i => i.key === sel.key)) sel = null; else if (sel) sel = items.find(i => i.key === sel.key);
+    packedFor = null; renderChips(); kick();
+  }
+  // highlight a bar (from a tap in the tree) and bring it into view if it's off screen
+  function focusKey(key) {
+    const it = key === subject?.key ? subject : items.find(i => i.key === key);
+    sel = it && it !== subject ? it : null;
+    if (it) {
+      const x0 = X(astro(it.from)), x1 = X(astro(it.to));
+      if (x1 < 40 || x0 > W() - 40) centerOn(it);
+      // scroll its row into view
+      pack(); const ri = rows.findIndex(r => r.items.includes(it));
+      if (ri >= 0) { const top = ri * 38, vis = Math.max(60, axisY() - EVENT_H() - TOP - 40); if (top < scrollY || top > scrollY + vis - 38) scrollY = Math.max(0, top - 20); }
+    }
+    kick();
+  }
   return {
-    set, zoomIn: () => zoomAt(1.5), zoomOut: () => zoomAt(1 / 1.5), fitAll: () => fitAll(), redraw: kick,
+    set, update, focusKey, toggleEvents() { showEvents = !showEvents; packedFor = null; kick(); return showEvents; },
+    zoomIn: () => zoomAt(1.5), zoomOut: () => zoomAt(1 / 1.5), fitAll: () => fitAll(), redraw: kick,
     get subject() { return subject; },
   };
 }

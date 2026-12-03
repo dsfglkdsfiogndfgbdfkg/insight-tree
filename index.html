@@ -73,6 +73,7 @@
         <button id="zIn" class="icon-btn small" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></svg></button>
         <button id="zOut" class="icon-btn small" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
         <button id="zFit" class="icon-btn small" aria-label="Show whole tree"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+        <button id="btnDock" class="icon-btn small" aria-label="Show the timeline under the tree" title="Timeline"><svg viewBox="0 0 24 24"><path d="M3 18h18M6 18v-3M12 18v-6M18 18v-4M5 9h6M10 5h8"/></svg></button>
         <button id="btnLegend" class="icon-btn small" aria-label="Legend"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg></button>
       </div>
       <div id="legend" class="legend glass open" aria-label="Legend">
@@ -96,6 +97,17 @@
         <div class="lg-row"><span class="lg-orb missing dashed"></span>Not found in the loaded printing</div>
         <div class="lg-row"><span class="lg-orb sel"></span>Selected (red ring)</div>
         <div class="lg-tip">Drag a circle to move it. Its branches move with it.<br>Double-click a circle to branch out.</div>
+      </div>
+      <div id="tlDock" class="tl-dock" hidden>
+        <div id="tlDockGrip" class="tl-dock-grip" aria-label="Drag to resize the timeline" title="Drag to resize"></div>
+        <div class="tl-dock-head">
+          <span class="tl-dock-title">Timeline</span><span id="tlDockSub" class="tl-dock-sub"></span>
+          <button id="tlDockEvents" class="btn small tl-chip">Key events</button>
+          <button id="tlDockFit" class="btn small ghost">Whole tree</button>
+          <button id="tlDockFull" class="btn small ghost" title="Open the full timeline, with everything connected">Full screen</button>
+          <button id="tlDockClose" class="icon-btn small" aria-label="Hide the timeline"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+        </div>
+        <div id="tlDockStage" class="tl-stage"><canvas id="tlDockCanvas" aria-label="Timeline of the tree"></canvas></div>
       </div>
       <div id="status" class="status glass" aria-live="polite">
         <button id="btnStatusHide" class="hide-btn" aria-label="Hide tools" title="Hide tools"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>

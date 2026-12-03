@@ -1,8 +1,8 @@
-# Insight Research Tree · version 1.2
+# Insight Research Tree · version 1.5
 
 A visual research tree for people and places in *Insight on the Scriptures*. The app reads your own copies of the two Insight PDFs (it-1 and it-2) on your device and builds a searchable index. Nothing is uploaded anywhere.
 
-For now it runs on your Windows PC. Later it can be put online (for example on GitHub Pages) so it installs on iPhone, iPad, and Android too.
+It is hosted on GitHub Pages and installs from there on iPad, iPhone, Android and Windows. It can also run straight from this folder on a Windows PC, as below.
 
 ## Run it on your Windows PC
 
@@ -21,7 +21,7 @@ To load a newer printing later: **Settings → Load Insight PDFs**. You can repl
 
 - **+** starts a new search. If several entries share a name (there are 31 Zechariahs), you pick which one before the tree is built.
 - A new search shows only the categories found for that entry (Family 4, Places 3, Things 6…), each as a colored dot with its count. Tap a dot to open that category; nothing else grows until you choose.
-- The first branch-out happens on its own. After that, tapping a circle only selects it, so you can read about it first. Click **Branch out** below the tree, or double-click the circle, to reveal its connections.
+- Tapping a circle only selects it, so you can read about it first. Click **Branch out** below the tree, or double-click the circle, to reveal its connections.
 - The tree recenters on whatever you select and zooms out enough to keep the whole tree in view. Drag empty space to pan; scroll or pinch to zoom.
 - **Drag a circle** to move it. Everything branched out from it moves too. **Put back** returns it to its spot.
 - **Tap a branch** between two circles to see how they're connected: the passages in each entry that mention the other, with volume, page, and scriptures.
@@ -42,22 +42,23 @@ To load a newer printing later: **Settings → Load Insight PDFs**. You can repl
 
 ## Timeline
 
-- On any entry's card, **Timeline** places it in time: its bar sits under the era brackets (Pre-Flood, Post-Flood, Time of the Judges, and so on), with key events on stems and the year scale along the bottom, world powers beneath it. The scale glides into place when it opens.
+- The **timeline button** beside the zoom controls (or **Timeline** on a card) opens the timeline under the tree. It shows every dated entry in the tree, in the tree's colors, and grows as you branch out. Tap a circle in the tree and its bar is highlighted; tap a bar and the tree selects that circle. Drag the small grip on top to make it taller or shorter; **Whole tree** fits everything, **Key events** adds the event markers, and the arrow hides it.
+- **Full screen** opens the larger timeline explorer for the selected entry, where you can also turn on connections that aren't in the tree yet.
+- In the full-screen timeline, an entry is placed in time: its bar sits under the era brackets (Pre-Flood, Post-Flood, Time of the Judges, and so on), with key events on stems and the year scale along the bottom, world powers beneath it. The scale glides into place when it opens.
 - The chips across the top turn on the people, family, places, peoples, things and other entries connected to it. Each turns on with its own color, the same as in the tree.
 - Solid bars are known dates; faded ends mean approximate dates; a dashed bar is an estimate (Insight gives no dates for that person, so the app places them by the dated people their entry mentions). The white dots on the subject's bar are dates printed in its Insight entry; tap one to read the sentence.
-- Drag sideways to move through time (it keeps gliding after a swipe), drag up and down for more rows, pinch or scroll to zoom. Tap a bar for its dates, then **Place this in time** to make it the subject, or **Show in tree**.
+- Drag sideways to move through time (it stops where you let go), drag up and down for more rows, pinch or scroll to zoom. Tap a bar for its dates, then **Place this in time** to make it the subject, or **Show in tree**.
 - Dates for the main people come from a basic Bible chronology built into the app; everything else comes from the dates in your Insight PDFs.
 
 ## Good Land atlas
 
-- **Settings → Load “See the Good Land” EPUB** reads your own copy of the map book on this device. While it loads, the app rebuilds the book's maps as one real-world atlas: it traces the coastlines, seas and lakes, the Jordan and other rivers, and the road network from the maps, and puts every place at its latitude and longitude. This takes under a minute and nothing leaves the device.
+- **Settings → Load “See the Good Land” EPUB** reads your own copy of the map book. While it loads, the app rebuilds the book's maps as one real-world atlas: it traces the coastlines, seas and lakes, the Jordan and other rivers, and the road network from the maps, and puts every place at its latitude and longitude. This takes under a minute.
 - **Good Land maps** on the home screen opens the atlas. Drag to move, pinch or scroll to zoom; more towns appear as you zoom in. Search finds any place in the map index.
 - Tap a place to see its other names, which of the book's maps show it, and its Insight entries. **Open in Insight** starts a tree from it.
 - Choose one of the book's maps in the list to see only its places. **Book map** then shows the original map underneath, lined up with the real world. Pictures without a grid (the temple drawings, the cross-section) are listed under **Pictures**.
 - **Measure** (or **Start a trip here**), then tap towns in order. Each leg follows the roads traced from the maps and shows its distance in km and miles and a rough number of days on foot (about 30 km a day). A dashed leg means the maps show no road there, so it is a straight line. The distances come from real-world coordinates; on the David & Solomon roads map they match the printed scale bar to within half a percent.
 - A dashed ring marks a place whose spot the maps only give as a grid square, so its position and distances are approximate.
 - In a tree, places that are on the maps carry a small red pin, and their card has a **Map** button.
-- **If you used version 0.9:** load the EPUB again once (Settings) so the atlas gets built.
 
 ## Good to know
 

@@ -6,7 +6,7 @@ import { createMapView } from './mapui.js';
 import { createTimeline } from './timeline.js';
 import { PEOPLE } from './chronology.js';
 
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.5';
 const BRANCH_LIMIT = 16;   // ask to focus when an entry has more new connections than this
 const HUB_BATCH = 12;      // entries shown on a category branch before "+N more"
 const BATCH = 30;          // connections shown per batch ("+N more" for the rest)
@@ -212,6 +212,8 @@ function show(v) {
   if (v !== 'vTree') $('panel').classList.remove('open');
   if (v !== 'vMap') $('mapPanel').classList.remove('open');
   graph?.setRunning(v === 'vTree');
+  // the docked timeline comes back the way it was left
+  if (v === 'vTree') setTimeout(() => { let want = false; try { want = !!localStorage.getItem('irt-dock'); } catch {} if (want && !dockOn()) setDock(true); else refreshDock(); }, 60);
 }
 $('btnBack').onclick = () => {
   if (view === 'vMap' && prevView === 'vTree' && T) return show('vTree');
@@ -442,7 +444,7 @@ const graph = createGraph($('graphCanvas'), {
   label: k => k.startsWith('M|') ? 'more' : nodeLabel(k),
   type: k => nodeType(k),
   flags: k => nodeFlags(k),
-  bottomInset: () => $('status').classList.contains('down') ? 56 : ($('status').offsetHeight || 0) + 18,
+  bottomInset: () => dockH() + ($('status').classList.contains('down') ? 56 : ($('status').offsetHeight || 0) + 18),
   leftInset: () => $('legend').classList.contains('open') && wide() ? $('legend').offsetWidth + 18 : 0,
   onTapNode: k => tap(k),
   onDoubleTap: k => { if (!k.startsWith('M|') && !k.startsWith('G|')) branch(k); },
@@ -758,7 +760,7 @@ function statusInfo(key, extra = '') {
 }
 function statusFocus(key, fresh) {
   const ppl = fresh.filter(c => c.type === 'person').length, plc = fresh.filter(c => c.type === 'place').length;
-  status(`<b>${esc(nodeLabel(key))}</b> — ${esc(sub(resolve(key)).desc)}
+  status(`<b>${esc(nodeLabel(key))}</b>: ${esc(sub(resolve(key)).desc)}
     <div class="q">Lots to learn about ${esc(nodeLabel(key))} (${fresh.length} connections). What would you like to focus on?</div>
     <div class="acts"><button class="btn small" data-focus="person">People (${ppl})</button><button class="btn small" data-focus="place">Places (${plc})</button>${readBtn()}</div>
     <form class="row" data-form="spec"><input type="text" id="specQ" placeholder="Something specific, like temple or king" aria-label="Something specific"><button class="btn small" type="submit">Go</button></form>
@@ -854,7 +856,7 @@ function statusQuery(qk) {
   const q = T.nodes[qk], par = q.par;
   const kids = childrenOf(qk).filter(k => !k.startsWith('M|')).length;
   const linked = (q.links || []).filter(l => T.nodes[l]).length;
-  status(`<b>${esc(nodeLabel(qk))}</b> in ${esc(nodeLabel(par))} — ${kids} result${kids === 1 ? '' : 's'}${linked ? `, plus ${linked} already in your tree (dashed arrows)` : ''}.
+  status(`<b>${esc(nodeLabel(qk))}</b> in ${esc(nodeLabel(par))}: ${kids} result${kids === 1 ? '' : 's'}${linked ? `, plus ${linked} already in your tree (dashed arrows)` : ''}.
     <div class="acts">${readBtn('Read matches')}<button class="btn small" data-act="prune">Remove search</button><button class="btn small" data-open-node="${esc(par)}">Back to ${esc(nodeLabel(par))}</button></div>`);
 }
 
@@ -1134,7 +1136,7 @@ async function saveTree() {
   $('btnSave').classList.add('on');
 }
 let saveTimer = 0;
-function autosave() { if (!T?.saved) return; clearTimeout(saveTimer); saveTimer = setTimeout(() => DB.putTree(serialize()), 400); }
+function autosave() { refreshDock(); if (!T?.saved) return; clearTimeout(saveTimer); saveTimer = setTimeout(() => DB.putTree(serialize()), 400); }
 $('btnSave').onclick = async () => { await saveTree(); toast('Tree saved. Changes now save automatically.'); };
 async function renderSaved() {
   const trees = (await DB.trees()).sort((a, b) => b.updated - a.updated);
@@ -1348,7 +1350,81 @@ const timeline = createTimeline({ stage: $('tlStage'), canvas: $('tlCanvas'), ch
     else startTree(it.key);
   },
 });
-function openTimeline(key) {
+// ---- the timeline docked under the tree: it shows what's in the tree, and selecting in one selects in the other
+const dockOn = () => !$('tlDock').hidden;
+const dockH = () => (dockOn() ? $('tlDock').offsetHeight : 0);
+const dock = createTimeline({ stage: $('tlDockStage'), canvas: $('tlDockCanvas') }, {
+  compact: true,
+  catLabel: id => CAT[id]?.label || id,
+  onSelect: it => { if (T?.nodes[it.key]) { select(it.key); graph.focus(it.key); } },
+});
+function treeCat(k) {
+  // the category limb a node hangs on, so the timeline uses the same color as the tree
+  const n = T.nodes[k];
+  if (n?.rel) return 'family';
+  let p = n?.par;
+  while (p) { const pn = T.nodes[p]; if (isCat(p)) return pn.cat || 'teachings'; if (isQuery(p)) break; p = pn?.par; }
+  const r = resolve(k); return r ? (CAT_OF_TYPE[sub(r).type] || 'teachings') : 'teachings';
+}
+function dockData() {
+  if (!T || !T.root) return null;
+  const subj = spanOf(T.root);
+  const items = [];
+  for (const k in T.nodes) {
+    if (k === T.root || !k.startsWith('S|')) continue;
+    const sp = spanOf(k); if (sp) items.push({ ...sp, cat: treeCat(k) });
+  }
+  const rootR = resolve(T.root);
+  // a root with no dates still gets a place: the middle of what's dated in its tree
+  const subject = subj ? { ...subj, cat: CAT_OF_TYPE[subj.type] || 'teachings' }
+    : items.length ? (() => { const m = Math.round(items.map(i => (i.from + i.to) / 2).sort((x, y) => x - y)[Math.floor(items.length / 2)]); return { key: T.root, label: rootR ? displayName(entry(rootR)) : nodeLabel(T.root), from: m, to: m, approx: true, estimated: true, kind: 'point', cat: 'teachings', ticks: [] }; })()
+    : null;
+  return subject ? { subject, items } : null;
+}
+let dockTimer = 0;
+function refreshDock() {
+  if (!dockOn()) return;
+  clearTimeout(dockTimer);
+  dockTimer = setTimeout(() => {
+    const d = dockData();
+    $('tlDockSub').textContent = d ? `${d.items.length + 1} dated in this tree` : 'Nothing in this tree has dates yet';
+    if (d) { dock.update(d.subject, d.items); if (T.sel) dock.focusKey(T.sel); }
+  }, 120);
+}
+function setDock(on) {
+  const main = $('tlDock').parentElement;
+  if (on) {
+    const saved = +(localStorage.getItem('irt-dock-h') || 0);
+    const h = saved || Math.round(Math.min(420, Math.max(250, main.clientHeight * 0.4)));
+    main.style.setProperty('--dock-h', h + 'px');
+  } else main.style.setProperty('--dock-h', '0px');
+  $('tlDock').hidden = !on; main.classList.toggle('docked', on);
+  $('btnDock').classList.toggle('on', on);
+  try { localStorage.setItem('irt-dock', on ? '1' : ''); } catch {}
+  if (on) { const d = dockData(); if (d) { dock.set(d.subject, d.items); $('tlDockSub').textContent = `${d.items.length + 1} dated in this tree`; } else $('tlDockSub').textContent = 'Nothing in this tree has dates yet'; }
+  requestAnimationFrame(() => { if (T?.sel) graph.focus(T.sel); });
+}
+$('btnDock').onclick = () => setDock(!dockOn());
+$('tlDockClose').onclick = () => setDock(false);
+$('tlDockFull').onclick = () => openTimeline(T?.sel && spanOf(T.sel) ? T.sel : T.root, true);
+$('tlDockFit').onclick = () => dock.fitAll();
+$('tlDockEvents').onclick = () => $('tlDockEvents').classList.toggle('on', dock.toggleEvents());
+// drag the grip to make the timeline taller or shorter
+(() => {
+  const grip = $('tlDockGrip'); let st = null;
+  grip.addEventListener('pointerdown', ev => { grip.setPointerCapture(ev.pointerId); st = { y: ev.clientY, h: $('tlDock').offsetHeight }; });
+  grip.addEventListener('pointermove', ev => {
+    if (!st) return;
+    const main = $('tlDock').parentElement, h = Math.round(Math.min(main.clientHeight - 140, Math.max(180, st.h - (ev.clientY - st.y))));
+    main.style.setProperty('--dock-h', h + 'px');
+  });
+  const end = () => { if (!st) return; st = null; try { localStorage.setItem('irt-dock-h', String($('tlDock').offsetHeight)); } catch {} if (T?.sel) graph.focus(T.sel); };
+  grip.addEventListener('pointerup', end); grip.addEventListener('pointercancel', end);
+})();
+
+function openTimeline(key, full = false) {
+  // from the tree, the timeline opens under it; "Full screen" opens the explorer with everything connected
+  if (!full && view === 'vTree' && T?.nodes[key]) { if (!dockOn()) setDock(true); dock.focusKey(key); return; }
   const d = timelineFor(key);
   if (!d) return toast('Insight gives no dates for this entry');
   show('vTimeline');

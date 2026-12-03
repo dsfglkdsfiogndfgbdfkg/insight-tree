@@ -392,7 +392,9 @@ mark.term{background:rgba(160,43,58,.16);color:#7a1f2b;font-weight:600}
 
 /* ===================== 1.1 · Timeline ===================== */
 .tl-col{position:absolute;inset:0;display:flex;flex-direction:column}
-.tl-chips{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:10px 14px;background:#fff;border-bottom:1px solid var(--line)}
+.tl-chips{flex:0 0 auto;display:flex;flex-wrap:nowrap;gap:6px;align-items:center;padding:10px 14px;background:#fff;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+.tl-chips::-webkit-scrollbar{display:none}
+.tl-chips>*{flex:0 0 auto;white-space:nowrap}
 .tl-chip-label{font-size:12.5px;color:var(--ink-3,#666);margin-right:2px}
 .tl-chip{gap:5px}
 .tl-chip.on{background:#1c1c1c;color:#fff;border-color:#1c1c1c}
@@ -403,3 +405,22 @@ mark.term{background:rgba(160,43,58,.16);color:#7a1f2b;font-weight:600}
 .tl-info b{color:var(--ink);font-weight:650}
 .tl-info .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .tl-info .st-head{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+
+/* ===================== 1.5 · Timeline docked under the tree ===================== */
+.tree-main{--dock-h:0px}
+.tl-dock{position:absolute;left:0;right:0;bottom:0;height:var(--dock-h);z-index:2;display:flex;flex-direction:column;background:#fff;border-top:1px solid var(--line);box-shadow:0 -4px 14px rgba(0,0,0,.05)}
+.tl-dock[hidden]{display:none}
+.tl-dock-grip{position:absolute;left:50%;top:-9px;width:64px;height:18px;margin-left:-32px;cursor:ns-resize;touch-action:none;z-index:3}
+.tl-dock-grip::after{content:"";position:absolute;left:16px;right:16px;top:6px;height:5px;border-radius:3px;background:#c9c9c9}
+.tl-dock-head{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:8px 10px 6px 14px;overflow-x:auto;scrollbar-width:none}
+.tl-dock-head::-webkit-scrollbar{display:none}
+.tl-dock-head>*{flex:0 0 auto;white-space:nowrap}
+.tl-dock-title{font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:12.5px;color:var(--ink)}
+.tl-dock-sub{font-size:12.5px;color:var(--ink-3,#666);margin-right:auto;padding-right:8px}
+.tl-dock .tl-stage{flex:1 1 auto;min-height:0;position:relative;overflow:hidden;background:var(--bg,#f4f4f4)}
+.tl-dock canvas{display:block;touch-action:none;cursor:grab}
+.tree-main.docked .status{bottom:calc(var(--dock-h) + 10px)}
+.tree-main.docked .tab-bottom{bottom:calc(var(--dock-h) + 6px)}
+.tree-main.docked .legend{max-height:calc(100% - var(--dock-h) - 90px);overflow:auto}
+#btnDock.on{background:#1c1c1c;color:#fff}
+#btnDock.on svg{stroke:#fff}

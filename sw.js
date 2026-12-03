@@ -1,5 +1,5 @@
 // Insight Research Tree — offline cache for the app itself (no Insight text is ever cached here)
-const CACHE = 'insight-tree-v1.2';
+const CACHE = 'insight-tree-v1.5';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'parser.js', 'graph.js', 'goodland.js', 'mapui.js', 'gazetteer.js', 'atlas.js', 'rivers.js', 'chronology.js', 'timeline.js', 'manifest.webmanifest',
   'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'];
