@@ -389,3 +389,17 @@ mark.term{background:rgba(160,43,58,.16);color:#7a1f2b;font-weight:600}
 #atlasCanvas{display:block;touch-action:none;cursor:grab}
 #btnOrig.on{background:#2a2a2a;color:#fff;border-color:#2a2a2a}
 .route-stops .leg.straight{font-style:italic}
+
+/* ===================== 1.1 · Timeline ===================== */
+.tl-col{position:absolute;inset:0;display:flex;flex-direction:column}
+.tl-chips{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:10px 14px;background:#fff;border-bottom:1px solid var(--line)}
+.tl-chip-label{font-size:12.5px;color:var(--ink-3,#666);margin-right:2px}
+.tl-chip{gap:5px}
+.tl-chip.on{background:#1c1c1c;color:#fff;border-color:#1c1c1c}
+.tl-stage{position:relative;flex:1 1 auto;min-height:0;overflow:hidden}
+#tlCanvas{display:block;touch-action:none;cursor:grab}
+.tl-zoom{top:10px}
+.tl-info{flex:0 0 auto;padding:10px 16px calc(12px + var(--safe-b));background:#fff;border-top:1px solid var(--line);font-size:14px;color:var(--ink-2);max-height:30vh;overflow:auto;line-height:1.5}
+.tl-info b{color:var(--ink);font-weight:650}
+.tl-info .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.tl-info .st-head{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}

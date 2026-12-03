@@ -1,4 +1,4 @@
-# Insight Research Tree · version 1.0
+# Insight Research Tree · version 1.2
 
 A visual research tree for people and places in *Insight on the Scriptures*. The app reads your own copies of the two Insight PDFs (it-1 and it-2) on your device and builds a searchable index. Nothing is uploaded anywhere.
 
@@ -39,6 +39,14 @@ To load a newer printing later: **Settings → Load Insight PDFs**. You can repl
 - The **ⓘ** button shows or hides the legend, which explains the colors, dashed rings, badges, and dotted lines.
 - **Bookmark** saves the tree, including every branch you opened and anything you moved. After that, changes save automatically.
 - **Settings → Export / Import trees** saves your trees as an Insight Tree file (`.itree`) and loads them back, on this PC or another device.
+
+## Timeline
+
+- On any entry's card, **Timeline** places it in time: its bar sits under the era brackets (Pre-Flood, Post-Flood, Time of the Judges, and so on), with key events on stems and the year scale along the bottom, world powers beneath it. The scale glides into place when it opens.
+- The chips across the top turn on the people, family, places, peoples, things and other entries connected to it. Each turns on with its own color, the same as in the tree.
+- Solid bars are known dates; faded ends mean approximate dates; a dashed bar is an estimate (Insight gives no dates for that person, so the app places them by the dated people their entry mentions). The white dots on the subject's bar are dates printed in its Insight entry; tap one to read the sentence.
+- Drag sideways to move through time (it keeps gliding after a swipe), drag up and down for more rows, pinch or scroll to zoom. Tap a bar for its dates, then **Place this in time** to make it the subject, or **Show in tree**.
+- Dates for the main people come from a basic Bible chronology built into the app; everything else comes from the dates in your Insight PDFs.
 
 ## Good Land atlas
 

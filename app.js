@@ -3,8 +3,10 @@ import { parseVolume, buildIndex, extractRefs, refChapter, nameKey, titleToName,
 import { createGraph, startBackdrop } from './graph.js';
 import { importGoodLand, buildLookup, matchPlaces, bestRef, mapForPage } from './goodland.js';
 import { createMapView } from './mapui.js';
+import { createTimeline } from './timeline.js';
+import { PEOPLE } from './chronology.js';
 
-const APP_VERSION = '1.0';
+const APP_VERSION = '1.2';
 const BRANCH_LIMIT = 16;   // ask to focus when an entry has more new connections than this
 const HUB_BATCH = 12;      // entries shown on a category branch before "+N more"
 const BATCH = 30;          // connections shown per batch ("+N more" for the rest)
@@ -191,7 +193,7 @@ function resolveName(k, parentKey) {
 const parasMentioning = (r, k) => { const out = []; const m = IX.mentions[k] || []; for (const [ei, si, pi] of m) if (ei === r[0] && si === r[1]) out.push(sub(r).paras[pi]); return out; };
 
 // ---------------------------------------------------------------- views
-const VIEWS = ['vHome', 'vSearch', 'vTree', 'vSettings', 'vWelcome', 'vMap'];
+const VIEWS = ['vHome', 'vSearch', 'vTree', 'vSettings', 'vWelcome', 'vMap', 'vTimeline'];
 let view = 'vHome', prevView = 'vHome';
 function show(v) {
   if (v !== view) prevView = view;
@@ -206,12 +208,14 @@ function show(v) {
   if (v === 'vSettings') { $('title').textContent = 'Settings'; renderSource(); renderGl(); }
   if (v === 'vWelcome') $('title').textContent = 'Insight Research Tree';
   if (v === 'vMap') { $('title').textContent = 'See the Good Land'; setTimeout(() => mapView.start(), 30); }
+  if (v === 'vTimeline') $('title').textContent = 'Timeline';
   if (v !== 'vTree') $('panel').classList.remove('open');
   if (v !== 'vMap') $('mapPanel').classList.remove('open');
   graph?.setRunning(v === 'vTree');
 }
 $('btnBack').onclick = () => {
   if (view === 'vMap' && prevView === 'vTree' && T) return show('vTree');
+  if (view === 'vTimeline' && T) return show('vTree');
   if (view === 'vSettings' && prevView === 'vMap' && GL) return show('vMap');
   if (view === 'vSettings' && !SRC) return show('vWelcome');
   if (view === 'vSettings' && prevView === 'vTree' && T) return show('vTree');
@@ -741,6 +745,7 @@ function statusInfo(key, extra = '') {
       ${chips}
       <form class="spec" data-form="spec"><input type="text" id="specQ" placeholder="Find: family, sons, home, war…" aria-label="Find something specific connected to ${esc(nodeLabel(key))}"><button class="btn small" type="submit">Find</button></form>
       ${readBtn()}
+      ${spanOf(key) ? `<button class="btn small map-act" data-act="timeline"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M3 18h18M6 18v-3M12 18v-6M18 18v-4M5 9h6M10 5h8"/></svg>Timeline</button>` : ''}
       ${glMatches(key).length ? `<button class="btn small map-act" data-act="map"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M12 21s-6-5.6-6-11a6 6 0 0 1 12 0c0 5.4-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/></svg>Map</button>` : ''}
       ${n?.auto && options(keyName(key)).length > 1 ? `<button class="btn small ghost" data-act="other">Different ${esc(displayName(entry(r)))}?</button>` : ''}
       ${childrenOf(key).length ? `<button class="btn small ghost" data-act="close">Close branch</button>` : ''}
@@ -787,6 +792,7 @@ $('status').addEventListener('click', ev => {
   const key = T.sel;
   if (b.dataset.act === 'read') openPanel();
   else if (b.dataset.act === 'map') openMapFor(key);
+  else if (b.dataset.act === 'timeline') openTimeline(key);
   else if (b.dataset.act === 'branch') branch(key);
   else if (b.dataset.act === 'openhub') expandHub(key);
   else if (b.dataset.act === 'close') closeBranch(key);
@@ -1237,6 +1243,121 @@ function progress(text, f) { return `<div class="prog"><div class="bar-o"><div c
 $('filePdf').onchange = ev => { const f = ev.target.files; importPdfs(f, $('importProgress')); ev.target.value = ''; };
 $('filePdf2').onchange = ev => { const f = ev.target.files; importPdfs(f, $('importProgress2')); ev.target.value = ''; };
 
+// ---------------------------------------------------------------- timeline
+// Dates come from a basic Bible chronology for the main people, from the dates printed in each Insight entry,
+// and, for people Insight gives no dates for, an estimate from the dated people their entry mentions.
+const DATE_RE = /\b(\d{1,4})(?:\s*[–-]\s*(\d{1,4}))?\s*(B\.\s?C\.\s?E|C\.\s?E)\b/g;
+let CHRON = null;
+const spanCache = new Map();
+function datesOf(r) {
+  const out = [];
+  for (const p of sub(r).paras) {
+    const t = p.t;
+    for (const m of t.matchAll(DATE_RE)) {
+      const bce = m[3].startsWith('B');
+      const ys = [+m[1], m[2] ? +m[2] : null].filter(n => n != null && n > 0);
+      // the clause around the date, for the timeline's dated moments
+      const a = Math.max(t.lastIndexOf('. ', m.index - 1) + 2, m.index - 110), b = Math.min(t.length, m.index + m[0].length + 70);
+      let text = t.slice(a, b).replace(/^\S*\s/, a > 0 && t[a - 1] !== ' ' ? '' : '$&').trim();
+      if (b < t.length) text = text.replace(/\s+\S*$/, '') + '…';
+      for (const y0 of ys) { const y = bce ? -y0 : y0; if (y >= -4100 && y <= 150) out.push({ y, text }); }
+    }
+  }
+  return out;
+}
+function curatedFor(r) {
+  if (!CHRON) { CHRON = new Map(); for (const p of PEOPLE) { const k = p[0].toLowerCase(); if (!CHRON.has(k)) CHRON.set(k, []); CHRON.get(k).push(p); } }
+  const e = entry(r), s = sub(r), name = displayName(e).toLowerCase();
+  const list = CHRON.get(name); if (!list) return null;
+  const text = ((s.desc || '') + ' ' + (s.paras[0]?.t || '')).slice(0, 500);
+  const hinted = list.find(p => p[4] && new RegExp(p[4], 'i').test(text));
+  if (hinted) return hinted;
+  const plain = list.find(p => !p[4]); if (!plain) return null;
+  // without a hint, only the best-known person of that name (the longest entry) gets these dates
+  const same = (IX.byName.get(nameKey(name)) || []).filter(o => sub(o).type === 'person');
+  const size = o => sub(o).paras.reduce((n, p) => n + p.t.length, 0);
+  const main = same.sort((x, y) => size(y) - size(x))[0];
+  return main && main[0] === r[0] && main[1] === r[1] ? plain : null;
+}
+function spanOf(key, allowEstimate = true) {
+  const ck = key + (allowEstimate ? '' : '|direct');
+  if (spanCache.has(ck)) return spanCache.get(ck);
+  const r = resolve(key);
+  let out = null;
+  if (r && IX) {
+    const s = sub(r), type = s.type, cur = type === 'person' ? curatedFor(r) : null;
+    const dates = datesOf(r);
+    const base = { key, label: displayName(entry(r)), desc: s.desc, type };
+    if (cur) out = { ...base, from: cur[1], to: cur[2], approx: (cur[3] || '').includes('a'), kind: (cur[3] || '').includes('r') ? 'reign' : 'life' };
+    else if (dates.length) {
+      const ys = dates.map(d => d.y).sort((x, y) => x - y);
+      let from, to;
+      if (type === 'place' || type === 'peoples') {
+        const lo = ys.length >= 5 ? ys[Math.floor(ys.length * 0.1)] : ys[0], hi = ys.length >= 5 ? ys[Math.ceil(ys.length * 0.9) - 1] : ys[ys.length - 1];
+        from = lo; to = hi;
+      } else {
+        // the busiest stretch of dates (a person's entry also mentions dates far from their own life)
+        const win = type === 'person' ? 130 : 300;
+        let best = [0, 0];
+        for (let i = 0, j = 0; i < ys.length; i++) { while (ys[j] - ys[i] <= win && j < ys.length) j++; if (j - i > best[1] - best[0]) best = [i, j]; }
+        from = ys[best[0]]; to = ys[best[1] - 1];
+      }
+      out = { ...base, from, to, approx: type === 'person', kind: from === to ? 'point' : 'span' };
+    } else if (allowEstimate && type === 'person') {
+      // no dates: take the middle of the dated people this entry mentions most
+      const mids = [];
+      for (const c of connections(key).slice(0, 25)) {
+        if (nameType(c.k) !== 'person') continue;
+        const t = resolveName(c.k, key)?.key; if (!t || !t.startsWith('S|')) continue;
+        const sp = spanOf(t, false); if (!sp || sp.type !== 'person') continue;
+        mids.push((sp.from + sp.to) / 2);
+        if (mids.length >= 6) break;
+      }
+      mids.sort((x, y) => x - y);
+      // people from very different eras (an angel, a title like "Judge") can't be placed this way
+      const spirit = /\b(angel|spirit|Devil|cherub|seraph|archangel)\b/i.test(s.desc || '');
+      if (mids.length && !spirit && mids[mids.length - 1] - mids[0] <= 400) {
+        const m = Math.round(mids[Math.floor(mids.length / 2)]);
+        out = { ...base, from: m - 35, to: m + 35, approx: true, estimated: true, kind: 'life' };
+      }
+    }
+    if (out) out.ticks = [...new Map(dates.map(d => [d.y, d])).values()].sort((x, y) => x.y - y.y).slice(0, 40);
+  }
+  spanCache.set(ck, out);
+  return out;
+}
+const CAT_OF_TYPE = { person: 'person', place: 'place', peoples: 'peoples', things: 'things', time: 'time', teachings: 'teachings' };
+function timelineFor(key) {
+  const subj = spanOf(key);
+  if (!subj) return null;
+  const items = [], seen = new Set([key]);
+  for (const c of connections(key).slice(0, 160)) {
+    const cc = categorize(key, c);
+    const t = cc.target; if (!t || !t.startsWith('S|') || seen.has(t)) continue;
+    seen.add(t);
+    const sp = spanOf(t); if (!sp) continue;
+    items.push({ ...sp, cat: cc.cat, rel: cc.rel });
+  }
+  return { subject: { ...subj, cat: CAT_OF_TYPE[subj.type] || 'teachings' }, items };
+}
+const timeline = createTimeline({ stage: $('tlStage'), canvas: $('tlCanvas'), chips: $('tlChips'), info: $('tlInfo') }, {
+  catLabel: id => CAT[id]?.label || id,
+  makeSubject: it => openTimeline(it.key),
+  showInTree: it => {
+    if (T && T.nodes[it.key]) { show('vTree'); select(it.key); graph.focus(it.key); }
+    else startTree(it.key);
+  },
+});
+function openTimeline(key) {
+  const d = timelineFor(key);
+  if (!d) return toast('Insight gives no dates for this entry');
+  show('vTimeline');
+  requestAnimationFrame(() => timeline.set(d.subject, d.items));
+}
+$('tzIn').onclick = () => timeline.zoomIn();
+$('tzOut').onclick = () => timeline.zoomOut();
+$('tzFit').onclick = () => timeline.fitAll();
+
 // ---------------------------------------------------------------- Good Land maps
 let GL = null, GLX = null, GL_OLD = false;   // map data and name lookup
 const glCache = new Map();
@@ -1368,7 +1489,7 @@ $('btnMaps').onclick = () => {
   await loadGoodLand();
   let lg = null; try { lg = localStorage.getItem('legend'); } catch {}
   if (lg === '0' || (lg === null && window.innerWidth < 1280)) $('legend').classList.remove('open');
-  window.__irt = { get T() { return T; }, graph, nodeLabel, get GL() { return GL; }, mapView, glMatches, kinship, resolve, sub, entry: r => entry(r), categorize, freshConnections, resolveName, startTree, options };
+  window.__irt = { get T() { return T; }, graph, nodeLabel, get GL() { return GL; }, mapView, glMatches, spanOf, timelineFor, timeline, connections, nameType, kinship, resolve, sub, entry: r => entry(r), categorize, freshConnections, resolveName, startTree, options };
   show(SRC ? 'vHome' : 'vWelcome');
   // on this PC (localhost) skip the offline cache so every revision shows up right away
   const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);

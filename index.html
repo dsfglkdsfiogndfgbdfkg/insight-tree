@@ -114,6 +114,21 @@
     </aside>
   </section>
 
+  <!-- Timeline -->
+  <section id="vTimeline" class="view tree-view" hidden>
+    <div class="tl-col">
+      <div id="tlChips" class="tl-chips"></div>
+      <div id="tlStage" class="tl-stage"><canvas id="tlCanvas" aria-label="Timeline"></canvas>
+        <div class="zoom-ctrls glass tl-zoom">
+          <button id="tzIn" class="icon-btn small" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></svg></button>
+          <button id="tzOut" class="icon-btn small" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
+          <button id="tzFit" class="icon-btn small" aria-label="Whole view"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+        </div>
+      </div>
+      <div id="tlInfo" class="tl-info" aria-live="polite"></div>
+    </div>
+  </section>
+
   <!-- Good Land maps -->
   <section id="vMap" class="view tree-view" hidden>
     <div class="tree-main">
