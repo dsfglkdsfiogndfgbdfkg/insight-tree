@@ -1,4 +1,4 @@
-# Insight Research Tree · version 1.5
+# Insight Research Tree · version 1.8
 
 A visual research tree for people and places in *Insight on the Scriptures*. The app reads your own copies of the two Insight PDFs (it-1 and it-2) on your device and builds a searchable index. Nothing is uploaded anywhere.
 
@@ -59,6 +59,22 @@ To load a newer printing later: **Settings → Load Insight PDFs**. You can repl
 - **Measure** (or **Start a trip here**), then tap towns in order. Each leg follows the roads traced from the maps and shows its distance in km and miles and a rough number of days on foot (about 30 km a day). A dashed leg means the maps show no road there, so it is a straight line. The distances come from real-world coordinates; on the David & Solomon roads map they match the printed scale bar to within half a percent.
 - A dashed ring marks a place whose spot the maps only give as a grid square, so its position and distances are approximate.
 - In a tree, places that are on the maps carry a small red pin, and their card has a **Map** button.
+
+## Built-in list and corrections
+
+The app ships with `reference.json`, a list that gives every Insight entry a category (person, place, peoples, things, time, teachings) and records family links between people. It holds labels and links only, no Insight text, so your own PDFs are still needed for the reading panel and for search.
+
+If something is wrong, open the entry in the tree and press **Correct** on its card. You can change the category and the sub-branch (for example Teachings & topics › Qualities & conduct), set man or woman, change or remove a family link, or add a relative from the people the entry mentions. Corrections are saved on this device and take effect straight away: the entry moves to its new branch in the open tree, and saved trees are re-sorted when you open them. **Undo my corrections here** puts one entry back to the built-in list.
+
+To send corrections in: **Settings → Corrections → Export corrections** saves a file named like `Insight Tree corrections 2026-12-04.itfix`. Send that file; the fixes get folded into the next version's built-in list. Your own corrections still sit on top after an update, so nothing you fixed is overwritten. **Import corrections** loads an `.itfix` file, for example to copy your fixes from the PC to the iPad.
+
+### What changed in the built-in list in 1.8
+
+Every entry in the built-in list was checked against its Insight text:
+
+- **Categories:** about 600 entries moved. Examples: abstract topics that had been filed as things (Death, Soul, Fast), body parts and diseases, Bible books, false gods (Dagon, Molech, Baal), places filed as people (Mary Magdalene was listed as a place), and Jerusalem's gates and towers, which are now places.
+- **Sub-branches:** every entry now has a fixed sub-branch. New ones: People › God, Christ & angels and Patriarchs & early families; Things › Nature, land & sky and Body & health; Teachings & topics › God, Christ & angels, Prophecy & the Kingdom, and Bible books & writing; Peoples › Israelite families & clans and Home towns & designations.
+- **Family links:** each link was tested for wording in the text that supports it. Wrong pairings were removed or fixed, for example the Herod family, Hezron, Micah's son Abdon, Uriel's daughter Maacah, and grandchildren that had been listed as children. Links to anything that isn't a person (a tribe or a land) were removed.
 
 ## Good to know
 

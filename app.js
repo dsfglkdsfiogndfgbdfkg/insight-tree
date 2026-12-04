@@ -6,7 +6,7 @@ import { createMapView } from './mapui.js';
 import { createTimeline } from './timeline.js';
 import { PEOPLE } from './chronology.js';
 
-const APP_VERSION = '1.5';
+const APP_VERSION = '1.8';
 const BRANCH_LIMIT = 16;   // ask to focus when an entry has more new connections than this
 const HUB_BATCH = 12;      // entries shown on a category branch before "+N more"
 const BATCH = 30;          // connections shown per batch ("+N more" for the rest)
@@ -45,6 +45,7 @@ function prepareIndex(src, ix) {
   const entries = [];
   for (const v of src.vols) for (const e of v.entries) { e.vol = e.vol || v.vol; entries.push(e); }
   ix.entries = entries;
+  applyCategories(entries);
   ix.byTitle = new Map();     // "TITLE|n" -> [ei, si]
   ix.byName = new Map();      // nameKey -> [[ei, si], ...] (every entry, any type)
   entries.forEach((e, ei) => e.subs.forEach((s, si) => {
@@ -83,9 +84,11 @@ const CATS = [
 ];
 const CAT = Object.fromEntries(CATS.map(c => [c.id, c]));
 // sub-groups inside each category: [id, label, test on the entry's description]
+const NEVER = /(?!)/;
 const SUBS = {
   family: [['children', 'Children & descendants'], ['spouse', 'Spouses'], ['parents', 'Parents & ancestors'], ['siblings', 'Brothers & sisters'], ['inlaws', 'In-laws'], ['relatives', 'Other relatives']],
-  person: [['rulers', 'Kings & rulers', /\b(king|queen|pharaoh|emperor|governor|ruler|prince|princess|chieftain|sheik|tetrarch|proconsul|judge)\b/i],
+  // sub-branches marked /(?!)/ are filled from the built-in list only (reference.json "subs")
+  person: [['god', 'God, Christ & angels', NEVER], ['patriarchs', 'Patriarchs & early families', NEVER], ['rulers', 'Kings, judges & rulers', /\b(king|queen|pharaoh|emperor|governor|ruler|prince|princess|chieftain|sheik|tetrarch|proconsul|judge)\b/i],
     ['prophets', 'Prophets', /\b(prophet|prophetess|seer)\b/i], ['priests', 'Priests & Levites', /\b(priest|priests|levite|levites)\b/i],
     ['apostles', 'Apostles & disciples', /\b(apostle|disciple|christian|evangelizer)\b/i],
     ['officials', 'Warriors & officials', /\b(warrior|mighty man|commander|captain|official|servant|scribe|steward|counselor|army chief)\b/i], ['others', 'Others']],
@@ -94,14 +97,18 @@ const SUBS = {
     ['mountains', 'Mountains & hills', /\b(mountain|mount|hill|hills|ridge|range)\b/i],
     ['waters', 'Rivers, seas & springs', /\b(river|sea|lake|spring|well|pool|torrent|wadi|brook|stream|waters)\b/i],
     ['wilds', 'Valleys & wildernesses', /\b(valley|plain|wilderness|desert)\b/i], ['otherplaces', 'Other places']],
-  peoples: [['tribes', 'Tribes of Israel', /\btribe of israel|\btribe that|\bisraelite tribe|\btribe descended from (?:the )?(?:son|sons) of jacob/i], ['nations', 'Nations & peoples']],
-  things: [['animals', 'Animals', /\b(animal|bird|beast|insect|fish|reptile|serpent|snake|lizard|livestock|creature)\b/i],
-    ['plants', 'Plants & food', /\b(plant|tree|herb|shrub|bush|flower|grain|cereal|crop|vine|fruit|nut|reed|grass|food|bread|wine|oil|spice|honey|milk|cake)\b/i],
-    ['materials', 'Materials & gems', /\b(stone|gem|jewel|metal|mineral|wood|timber|cloth|fabric|linen|wool|leather|dye|color|resin|gum|salt|perfume|ointment|incense)\b/i],
+  peoples: [['tribes', 'Tribes of Israel', /\btribe of israel|\btribe that|\bisraelite tribe|\btribe descended from (?:the )?(?:son|sons) of jacob/i], ['families', 'Israelite families & clans', NEVER],
+    ['locals', 'Home towns & designations', /^(an? |the )?(inhabitant|resident|native)\b/i], ['nations', 'Nations, peoples & groups']],
+  things: [['animals', 'Animals', /\b(animal|bird|beast|insect|fish|reptile|serpent|snake|lizard|livestock|creature)(?:e?s)?\b/i],
+    ['plants', 'Plants & food', /\b(plant|tree|herb|shrub|bush|flower|grain|cereal|crop|vine|fruit|nut|reed|grass|food|bread|wine|oil|spice|honey|milk|cake)(?:e?s)?\b/i],
+    ['materials', 'Materials & gems', /\b(stone|gem|jewel|metal|mineral|wood|timber|cloth|fabric|linen|wool|leather|dye|color|resin|gum|salt|perfume|ointment|incense)(?:e?s)?\b/i],
     ['measures', 'Measures & money', /\b(measure|unit|weight|coin|money|currency)\b/i],
+    ['nature', 'Nature, land & sky', NEVER], ['body', 'Body & health', NEVER],
     ['objects', 'Objects & buildings', /./]],
   time: [['months', 'Months', /\bmonth\b/i], ['festivals', 'Festivals', /\b(festival|feast|passover|pentecost|sabbath|jubilee|atonement)\b/i], ['othertime', 'Other times']],
-  teachings: [['laws', 'Customs & laws', /\b(custom|law|laws|practice|ceremony|rite|marriage|vow|covenant|legal|inheritance)\b/i],
+  teachings: [['spirits', 'God, Christ & angels', NEVER], ['prophecy', 'Prophecy & the Kingdom', NEVER],
+    ['scripture', 'Bible books & writing', /\b(BOOKS? OF|LETTERS? (TO|OF)|GOOD NEWS ACCORDING TO)\b|letter (of|in) the Hebrew alphabet/],
+    ['laws', 'Customs, laws & daily life', /\b(custom|law|laws|practice|ceremony|rite|marriage|vow|covenant|legal|inheritance)\b/i],
     ['worship', 'Worship', /\b(worship|god|gods|sacrifice|offering|temple|prayer|idol|holy|sacred)\b/i],
     ['conduct', 'Qualities & conduct', /\b(quality|conduct|virtue|attitude|disposition|love|kindness|pride|sin|righteous|wicked|faith|humility|loyal|integrity|anger|fear)\b/i],
     ['roles', 'Offices & roles', /\b(office|position|title|overseer|older man|elder|ruler|servant)\b/i], ['othertopics', 'Other topics']],
@@ -109,6 +116,11 @@ const SUBS = {
 function subOf(cat, target, rel) {
   const list = SUBS[cat]; if (!list) return null;
   if (cat === 'family') return kinCategory(rel || 'relative');
+  // a name that several entries share ("G|…"): use the pinned sub-branch of the one in this category
+  let pk = target && target.replace(/^S\|/, '');
+  if (target?.startsWith('G|')) { const o = options(target.slice(2)).find(o => sub(o).type === cat); pk = o ? specKey(o).slice(2) : null; }
+  const pin = pk && pinnedSub(pk);
+  if (pin && list.some(s => s[0] === pin)) return pin;
   const r = resolve(target); const d = r ? (sub(r).desc || '') + ' ' + entry(r).title : '';
   for (const [id, , re] of list) if (!re || re.test(d)) return id;
   return list[list.length - 1][0];
@@ -205,7 +217,7 @@ function show(v) {
   $('btnSettings').hidden = v === 'vSettings';
   if (v === 'vHome') { $('title').textContent = 'Insight Research Tree'; renderSaved(); }
   if (v === 'vSearch') $('title').textContent = 'New search';
-  if (v === 'vSettings') { $('title').textContent = 'Settings'; renderSource(); renderGl(); }
+  if (v === 'vSettings') { $('title').textContent = 'Settings'; renderSource(); renderGl(); renderCorr(); }
   if (v === 'vWelcome') $('title').textContent = 'Insight Research Tree';
   if (v === 'vMap') { $('title').textContent = 'See the Good Land'; setTimeout(() => mapView.start(), 30); }
   if (v === 'vTimeline') $('title').textContent = 'Timeline';
@@ -286,7 +298,10 @@ const KIN_WORDS = {
 };
 const KIN_ALL = Object.values(KIN_WORDS).flat();
 const KIN_RE = new RegExp('\\b(' + [...KIN_ALL].sort((x, y) => y.length - x.length).map(w => w.replace(/[-\s]/g, '[-\\s]')).join('|') + ')\\b', 'i');
-const KIN_LABEL_CAT = { parent: 'parents', child: 'children', spouse: 'spouse', sibling: 'siblings', 'in-law': 'inlaws', relative: 'relatives' };
+const KIN_LABEL_CAT = { parent: 'parents', child: 'children', spouse: 'spouse', sibling: 'siblings', 'in-law': 'inlaws', relative: 'relatives',
+  grandparent: 'parents', grandchild: 'children', 'great-grandson': 'children', 'great-granddaughter': 'children', 'great-grandchild': 'children', 'great-grandparent': 'parents',
+  'firstborn son': 'children', 'adoptive son': 'children', 'adoptive child': 'children', 'adoptive father': 'parents', 'adoptive mother': 'parents', 'adoptive parent': 'parents',
+  'child-in-law': 'inlaws', 'parent-in-law': 'inlaws', 'sibling-in-law': 'inlaws', 'stepdaughter': 'children', 'stepfather': 'parents' };
 const kinCategory = w => KIN_LABEL_CAT[w] || Object.entries(KIN_WORDS).find(([, l]) => l.includes(w.toLowerCase().replace(/\s+/, ' ')))?.[0] || 'relatives';
 const sentencesOf = t => t.split(/(?<=[.!?”])\s+(?=[A-Z“(])/);
 const nameRe = n => new RegExp('\\b' + reEsc(n) + '(?:’s|\'s)?\\b');
@@ -296,7 +311,63 @@ const nameRe = n => new RegExp('\\b' + reEsc(n) + '(?:’s|\'s)?\\b');
 const INVERSE = { children: 'parent', parents: 'child', spouse: 'spouse', siblings: 'sibling', inlaws: 'in-law', relatives: 'relative' };
 const KIN_ALT = [...KIN_ALL].sort((x, y) => y.length - x.length).map(w => w.replace(/[-\s]/g, '[-\\s]')).join('|');
 const isGroup = s => /^(the|all the|an?)?\s*(tribe|descendants|nation|people|family|families|clan|inhabitants)\b/i.test(s.desc || '');
+// ---- built-in reference list and your corrections -----------------------------------------
+// reference.json: a category for every Insight entry, family links and whether a person is a man or a woman.
+// Corrections made in the app sit on top of it and are kept on this device (Settings → Corrections).
+let REF = null, CORR = { v: 1, cats: {}, subs: {}, fam: {}, g: {}, log: [] };
+// sub-branch chosen in a correction (or pinned in the built-in list): 'conduct', 'objects', …
+const pinnedSub = k => CORR.subs?.[k] || REF?.subs?.[k] || null;
+const CAT_LETTER = { p: 'person', l: 'place', n: 'peoples', t: 'things', d: 'time', k: 'teachings' };
+const refKey = (e, s) => e.title + '|' + (s.n || '');
+function applyCategories(entries = IX?.entries) {
+  if (!entries) return;
+  for (const e of entries) for (const s of e.subs) {
+    if (s._t0 === undefined) s._t0 = s.type;
+    const k = refKey(e, s);
+    s.type = CORR.cats[k] || (REF && CAT_LETTER[REF.cats[k]]) || s._t0;
+  }
+}
+const REL_INV = {
+  son: 'parent', daughter: 'parent', 'firstborn son': 'parent', firstborn: 'parent', child: 'parent', father: 'child', mother: 'child', parent: 'child',
+  husband: 'spouse', wife: 'spouse', concubine: 'spouse', spouse: 'spouse', brother: 'sibling', sister: 'sibling', sibling: 'sibling',
+  grandson: 'grandparent', granddaughter: 'grandparent', grandchild: 'grandparent', grandfather: 'grandchild', grandmother: 'grandchild', grandparent: 'grandchild',
+  nephew: 'uncle', niece: 'uncle', uncle: 'nephew', aunt: 'nephew',
+  'father-in-law': 'child-in-law', 'mother-in-law': 'child-in-law', 'son-in-law': 'parent-in-law', 'daughter-in-law': 'parent-in-law',
+  'brother-in-law': 'sibling-in-law', 'sister-in-law': 'sibling-in-law', 'in-law': 'in-law',
+  ancestor: 'descendant', descendant: 'ancestor', 'great-grandson': 'great-grandparent', 'great-granddaughter': 'great-grandparent', 'great-grandparent': 'great-grandchild', relative: 'relative', 'adoptive son': 'adoptive parent', 'adoptive father': 'adoptive child',
+};
+const REL_GEN = { parent: ['father', 'mother'], child: ['son', 'daughter'], spouse: ['husband', 'wife'], sibling: ['brother', 'sister'], grandparent: ['grandfather', 'grandmother'],
+  grandchild: ['grandson', 'granddaughter'], uncle: ['uncle', 'aunt'], nephew: ['nephew', 'niece'], 'child-in-law': ['son-in-law', 'daughter-in-law'],
+  'parent-in-law': ['father-in-law', 'mother-in-law'], 'great-grandparent': ['great-grandfather', 'great-grandmother'], 'great-grandchild': ['great-grandson', 'great-granddaughter'], 'sibling-in-law': ['brother-in-law', 'sister-in-law'], 'adoptive parent': ['adoptive father', 'adoptive mother'], 'adoptive child': ['adoptive son', 'adoptive daughter'] };
+const genderOf = k => CORR.g[k] || REF?.g?.[k] || null;
+// "X is Y's son" turned around: what Y is to X, by Y's gender
+function relInverse(label, whoKey) {
+  const inv = REL_INV[label]; if (!inv) return 'relative';
+  const g = genderOf(whoKey), pair = REL_GEN[inv];
+  return pair ? (g === 'm' ? pair[0] : g === 'f' ? pair[1] : inv) : inv;
+}
+// what childKey is to parentKey (keys without "S|"), or null; undefined when the lists say nothing
+function famLabel(p, c) {
+  const cp = CORR.fam[p]; if (cp && c in cp) return cp[c];
+  const cc = CORR.fam[c]; if (cc && p in cc) return cc[p] === null ? null : relInverse(cc[p], c);
+  const rp = REF?.fam?.[p]; if (rp && rp[c]) return rp[c];
+  const rc = REF?.fam?.[c]; if (rc && rc[p]) return relInverse(rc[p], c);
+  return undefined;
+}
+function familyOf(p) {
+  // every relative of p from the reference list and corrections, both directions
+  const out = new Map();
+  for (const [c, l] of Object.entries(REF?.fam?.[p] || {})) out.set(c, l);
+  for (const [o, v] of Object.entries(REF?.fam || {})) if (v[p] && !out.has(o)) out.set(o, relInverse(v[p], o));
+  for (const [o, v] of Object.entries(CORR.fam)) if (o !== p && p in v) { if (v[p] === null) out.delete(o); else out.set(o, relInverse(v[p], o)); }
+  for (const [c, l] of Object.entries(CORR.fam[p] || {})) { if (l === null) out.delete(c); else out.set(c, l); }
+  return out;
+}
 function kinship(parentKey, childKey) {
+  if (REF) { const l = famLabel(parentKey.replace(/^S\|/, ''), childKey.replace(/^S\|/, '')); return l || null; }
+  return kinshipGuess(parentKey, childKey);
+}
+function kinshipGuess(parentKey, childKey) {
   const pr = resolve(parentKey), cr = resolve(childKey);
   if (!pr || !cr || sub(pr).type !== 'person' || sub(cr).type !== 'person') return null;
   if (isGroup(sub(pr)) || isGroup(sub(cr))) return null;
@@ -747,6 +818,7 @@ function statusInfo(key, extra = '') {
       ${chips}
       <form class="spec" data-form="spec"><input type="text" id="specQ" placeholder="Find: family, sons, home, war…" aria-label="Find something specific connected to ${esc(nodeLabel(key))}"><button class="btn small" type="submit">Find</button></form>
       ${readBtn()}
+      <button class="btn small ghost" data-act="correct" title="Fix this entry's category or family">Correct</button>
       ${spanOf(key) ? `<button class="btn small map-act" data-act="timeline"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M3 18h18M6 18v-3M12 18v-6M18 18v-4M5 9h6M10 5h8"/></svg>Timeline</button>` : ''}
       ${glMatches(key).length ? `<button class="btn small map-act" data-act="map"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M12 21s-6-5.6-6-11a6 6 0 0 1 12 0c0 5.4-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/></svg>Map</button>` : ''}
       ${n?.auto && options(keyName(key)).length > 1 ? `<button class="btn small ghost" data-act="other">Different ${esc(displayName(entry(r)))}?</button>` : ''}
@@ -795,6 +867,7 @@ $('status').addEventListener('click', ev => {
   if (b.dataset.act === 'read') openPanel();
   else if (b.dataset.act === 'map') openMapFor(key);
   else if (b.dataset.act === 'timeline') openTimeline(key);
+  else if (b.dataset.act === 'correct') openCorrect(key);
   else if (b.dataset.act === 'branch') branch(key);
   else if (b.dataset.act === 'openhub') expandHub(key);
   else if (b.dataset.act === 'close') closeBranch(key);
@@ -1161,6 +1234,8 @@ $('savedList').addEventListener('click', async ev => {
     $('btnSave').classList.add('on');
     $('title').textContent = T.name;
     show('vTree');
+    // entries filed under an older category (before a correction or a newer built-in list) move to their branch now
+    try { relocateAll(); } catch (e) { console.warn(e); }
     graph.setTree(T);
     graph.relayout([], true);
     const s = T.nodes[T.sel] ? T.sel : T.root;
@@ -1434,6 +1509,199 @@ $('tzIn').onclick = () => timeline.zoomIn();
 $('tzOut').onclick = () => timeline.zoomOut();
 $('tzFit').onclick = () => timeline.fitAll();
 
+
+// ---------------------------------------------------------------- corrections
+const REL_CHOICES = ['father', 'mother', 'son', 'daughter', 'husband', 'wife', 'concubine', 'brother', 'sister', 'grandfather', 'grandmother', 'grandson', 'granddaughter',
+  'uncle', 'aunt', 'nephew', 'niece', 'father-in-law', 'mother-in-law', 'son-in-law', 'daughter-in-law', 'brother-in-law', 'sister-in-law', 'adoptive father', 'adoptive son', 'ancestor', 'descendant', 'relative'];
+const relSelect = (v, attrs = '') => `<select ${attrs}>${(REL_CHOICES.includes(v) || !v ? REL_CHOICES : [v, ...REL_CHOICES]).map(r => `<option${r === v ? ' selected' : ''}>${r}</option>`).join('')}</select>`;
+function openCorrect(key) {
+  const r = resolve(key); if (!r) return;
+  const e = entry(r), s = sub(r), k = refKey(e, s);
+  const fam = familyOf(k);
+  const label = c => { const rr = resolve('S|' + c); return rr ? nodeLabel('S|' + c) : c.replace(/\|$/, '').replace('|', ' '); };
+  // people this entry mentions, to add as relatives
+  const people = [], seen = new Set([k, ...fam.keys()]);
+  for (const c of connections(key).slice(0, 120)) {
+    const t = resolveName(c.k, key)?.key; if (!t || !t.startsWith('S|')) continue;
+    const tk = t.slice(2); if (seen.has(tk)) continue; seen.add(tk);
+    const rr = resolve(t); if (rr && sub(rr).type === 'person') people.push(tk);
+  }
+  people.sort((x, y) => label(x).localeCompare(label(y)));
+  const g = genderOf(k) || '';
+  const box = document.createElement('div');
+  box.className = 'modal-back';
+  box.innerHTML = `<div class="modal glass" role="dialog" aria-label="Correct ${esc(nodeLabel(key))}">
+    <div class="modal-head"><b>Correct ${esc(nodeLabel(key))}</b><span class="muted">${esc(s.desc || '').slice(0, 120)}</span></div>
+    <div class="ip-sec">Category</div>
+    <div class="row wrap" id="cxCats">${CATS.filter(c => c.id !== 'family').map(c => `<button class="btn small tl-chip${s.type === c.id ? ' on' : ''}" data-cat="${c.id}"><span class="cdot ${c.id}"></span>${esc(c.label)}</button>`).join('')}</div>
+    <div class="ip-sec">Sub-branch</div>
+    <div class="row wrap" id="cxSubs"></div>
+    <div id="cxPerson"${s.type === 'person' ? '' : ' hidden'}>
+      <div class="ip-sec">Man or woman</div>
+      <div class="row wrap" id="cxGender">${[['m', 'Man'], ['f', 'Woman'], ['', 'Not sure']].map(([v, l]) => `<button class="btn small tl-chip${g === v ? ' on' : ''}" data-g="${v}">${l}</button>`).join('')}</div>
+      <div class="ip-sec">Family</div>
+      <div id="cxFam">${[...fam].map(([c, l]) => `<div class="cx-row" data-k="${esc(c)}"><span class="cx-name">${esc(label(c))}</span>${relSelect(l, 'class="cx-rel"')}<button class="icon-btn small cx-del" aria-label="Not family" title="Not family"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`).join('') || '<p class="hint">No family listed yet.</p>'}</div>
+      ${people.length ? `<div class="cx-add"><select id="cxWho"><option value="">Add someone this entry mentions…</option>${people.map(p => `<option value="${esc(p)}">${esc(label(p))}</option>`).join('')}</select>${relSelect('son', 'id="cxWhat"')}<button class="btn small" id="cxAdd">Add</button></div>` : ''}
+    </div>
+    <p class="hint">Corrections are saved on this device. Settings → Corrections exports them as a file you can send in.</p>
+    <div class="acts"><button class="btn small primary" id="cxSave">Save</button><button class="btn small ghost" id="cxCancel">Cancel</button>${(CORR.cats[k] || CORR.subs[k] || CORR.fam[k] || CORR.g[k] || Object.values(CORR.fam).some(v => k in v)) ? '<button class="btn small ghost" id="cxReset">Undo my corrections here</button>' : ''}</div>
+  </div>`;
+  document.body.appendChild(box);
+  let cat = s.type, gen = g;
+  const sub0 = subOf(s.type, key);
+  let subc = sub0;
+  const drawSubs = () => {
+    const list = SUBS[cat] || [];
+    if (!list.some(x => x[0] === subc)) subc = cat === s.type ? sub0 : subOf(cat, key);
+    box.querySelector('#cxSubs').innerHTML = list.map(([id, l]) => `<button class="btn small tl-chip${id === subc ? ' on' : ''}" data-sub="${id}">${esc(l)}</button>`).join('');
+  };
+  drawSubs();
+  const close = () => box.remove();
+  box.addEventListener('click', ev => {
+    const b = ev.target.closest('button'); if (ev.target === box) return close(); if (!b) return;
+    if (b.dataset.cat) { cat = b.dataset.cat; box.querySelectorAll('#cxCats button').forEach(x => x.classList.toggle('on', x === b)); box.querySelector('#cxPerson').hidden = cat !== 'person'; drawSubs(); }
+    else if (b.dataset.sub) { subc = b.dataset.sub; box.querySelectorAll('#cxSubs button').forEach(x => x.classList.toggle('on', x === b)); }
+    else if (b.dataset.g !== undefined) { gen = b.dataset.g; box.querySelectorAll('#cxGender button').forEach(x => x.classList.toggle('on', x === b)); }
+    else if (b.classList.contains('cx-del')) { const row = b.closest('.cx-row'); row.classList.toggle('gone'); }
+    else if (b.id === 'cxAdd') {
+      const who = box.querySelector('#cxWho').value; if (!who) return;
+      const what = box.querySelector('#cxWhat').value;
+      const list = box.querySelector('#cxFam'); list.querySelector('.hint')?.remove();
+      list.insertAdjacentHTML('beforeend', `<div class="cx-row new" data-k="${esc(who)}"><span class="cx-name">${esc(label(who))}</span>${relSelect(what, 'class="cx-rel"')}<button class="icon-btn small cx-del" aria-label="Not family"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`);
+      box.querySelector(`#cxWho option[value="${CSS.escape(who)}"]`)?.remove(); box.querySelector('#cxWho').value = '';
+    }
+    else if (b.id === 'cxCancel') close();
+    else if (b.id === 'cxReset') {
+      delete CORR.cats[k]; delete CORR.subs[k]; delete CORR.fam[k]; delete CORR.g[k];
+      for (const v of Object.values(CORR.fam)) delete v[k];
+      CORR.log.push({ t: Date.now(), k, what: 'undo' });
+      saveCorrections(); close(); toast('Back to the built-in list for this entry');
+    }
+    else if (b.id === 'cxSave') {
+      const changes = [];
+      const baseCat = (REF && CAT_LETTER[REF.cats[k]]) || s._t0;
+      if (cat !== s.type) { if (cat === baseCat) delete CORR.cats[k]; else CORR.cats[k] = cat; changes.push('category → ' + cat); }
+      if (cat !== s.type || subc !== sub0) {
+        // keep the sub-branch only when it differs from what the app would pick by itself
+        const keep = CORR.subs[k]; delete CORR.subs[k];
+        const auto = subOf(cat, key);
+        if (subc !== auto) CORR.subs[k] = subc; else if (keep && keep !== subc && !REF?.subs?.[k]) { /* back to automatic */ }
+        if (subc !== sub0) changes.push('sub-branch → ' + subLabel(cat, subc));
+      }
+      if (gen !== g) { if (gen) CORR.g[k] = gen; else delete CORR.g[k]; changes.push('gender'); }
+      if (cat === 'person') for (const row of box.querySelectorAll('.cx-row')) {
+        const c = row.dataset.k, was = fam.get(c), now = row.classList.contains('gone') ? null : row.querySelector('.cx-rel').value;
+        if ((was ?? null) === now) continue;
+        (CORR.fam[k] ||= {})[c] = now;
+        // the other side's own correction no longer applies
+        if (CORR.fam[c]) delete CORR.fam[c][k];
+        changes.push(`${label(c)}: ${now || 'not family'}`);
+      }
+      if (changes.length) { CORR.log.push({ t: Date.now(), k, what: changes.join('; ') }); saveCorrections(key); toast('Saved. Exports from Settings → Corrections.'); }
+      close();
+    }
+  });
+}
+async function saveCorrections(changedKey) {
+  for (const [k, v] of Object.entries(CORR.fam)) if (!Object.keys(v).length) delete CORR.fam[k];
+  try { await DB.set('corrections', CORR); } catch (e) { console.error(e); }
+  applyCategories();
+  spanCache.clear(); glCache.clear();
+  if (T?.nodes) {
+    const moved = relocateAll();
+    if (moved.length) { graph.relayout(moved); autosave(); if (changedKey && moved.includes(changedKey)) setTimeout(() => graph.focus(changedKey), 350); }
+  }
+  if (view === 'vTree' && T?.sel) select(T.sel, { keepCamera: true });
+  refreshDock(); renderCorr();
+}
+// After a correction, move entries in the open tree to the branch they now belong in
+// (Paul › Things › Objects & buildings › Righteousness → Paul › Teachings & topics › Qualities & conduct).
+function wantedPlace(parent, key) {
+  const r = resolve(key); if (!r) return null;
+  let cat = sub(r).type, rel = null;
+  if (cat === 'person') { rel = kinship(parent, key); if (rel) cat = 'family'; }
+  return { cat, subcat: subOf(cat, key, rel), rel };
+}
+function hubFor(parent, cat, subcat, born) {
+  const ck = 'C|' + parent + '|' + cat;
+  if (!T.nodes[ck]) { T.nodes[ck] = { par: parent, cat, exp: true }; born.push(ck); return ck; }
+  const split = Object.values(T.nodes).some(n => n.par === ck && n.subcat);
+  if (!split || !subcat) return ck;
+  const sk = ck + '|' + subcat;
+  if (!T.nodes[sk]) { T.nodes[sk] = { par: ck, cat, subcat, exp: true }; born.push(sk); }
+  return sk;
+}
+function pruneHub(hk) {
+  while (hk && isCat(hk) && T.nodes[hk]) {
+    const h = T.nodes[hk];
+    if ((h.pending || []).length || Object.values(T.nodes).some(n => n.par === hk)) return;
+    const up = h.par; delete T.nodes[hk]; hk = up;
+  }
+}
+function relocateAll(onlyKey) {
+  const born = [];
+  for (const [k, n] of Object.entries({ ...T.nodes })) {
+    if (onlyKey && k !== onlyKey) continue;
+    if (!n || !n.par || !isCat(n.par) || !T.nodes[n.par]) continue;
+    const parent = realParent(k); if (!parent) continue;
+    const w = wantedPlace(parent, k); if (!w) continue;
+    const h = T.nodes[n.par];
+    if (h.cat === w.cat && (!h.subcat || h.subcat === w.subcat)) { if (w.rel) n.rel = w.rel; continue; }
+    const old = n.par;
+    n.par = hubFor(parent, w.cat, w.subcat, born);
+    if (w.rel) n.rel = w.rel; else delete n.rel;
+    delete n.off;
+    born.push(k);
+    pruneHub(old);
+  }
+  // entries still waiting inside a closed branch
+  for (const [hk, h] of Object.entries(T.nodes)) {
+    if (!isCat(hk) || !h.pending?.length) continue;
+    const parent = realParent(hk);
+    h.pending = h.pending.filter(i => {
+      if (onlyKey && i.target !== onlyKey) return true;
+      const w = i.target && wantedPlace(parent, i.target);
+      if (!w || (h.cat === w.cat && (!h.subcat || h.subcat === w.subcat))) return true;
+      const dest = 'C|' + parent + '|' + w.cat, dn = T.nodes[dest];
+      if (dn && !dn.exp) (dn.pending ||= []).push({ ...i, cat: w.cat });
+      return false;
+    });
+  }
+  for (const hk of Object.keys(T.nodes)) if (isCat(hk) && T.nodes[hk] && T.nodes[hk].pending && !T.nodes[hk].pending.length) { delete T.nodes[hk].pending; if (T.nodes[hk].exp || !Object.values(T.nodes).some(n => n.par === hk)) pruneHub(hk); }
+  return born;
+}
+const corrCount = () => Object.keys(CORR.cats).length + Object.keys(CORR.subs).length + Object.keys(CORR.g).length + Object.values(CORR.fam).reduce((n, v) => n + Object.keys(v).length, 0);
+function renderCorr() {
+  const n = corrCount();
+  $('corrInfo').innerHTML = `<p style="margin:0"><b>${n}</b> correction${n === 1 ? '' : 's'} on this device${REF ? ` · built-in list from ${esc(REF.built)}: ${Object.keys(REF.cats).length.toLocaleString()} entries, ${Object.values(REF.fam).reduce((s, v) => s + Object.keys(v).length, 0).toLocaleString()} family links` : ' · the built-in list didn’t load'}</p>
+    ${CORR.log.length ? `<p class="hint" style="margin:6px 0 0">Latest: ${esc(CORR.log.slice(-3).reverse().map(l => `${l.k.replace(/\|$/, '').replace('|', ' ')} (${l.what})`).join(' · '))}</p>` : ''}`;
+}
+$('btnCorrExport').onclick = () => {
+  if (!corrCount()) return toast('No corrections to export yet');
+  const data = { app: 'Insight Tree', kind: 'corrections', v: 1, version: APP_VERSION, exported: new Date().toISOString(), cats: CORR.cats, subs: CORR.subs, fam: CORR.fam, g: CORR.g, log: CORR.log };
+  const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = `Insight Tree corrections ${new Date().toISOString().slice(0, 10)}.itfix`;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+};
+$('fileCorr').onchange = async ev => {
+  const f = ev.target.files[0]; ev.target.value = ''; if (!f) return;
+  try {
+    const d = JSON.parse(await f.text());
+    if (d.kind !== 'corrections') throw new Error('not corrections');
+    Object.assign(CORR.cats, d.cats || {}); Object.assign(CORR.subs, d.subs || {}); Object.assign(CORR.g, d.g || {});
+    for (const [k, v] of Object.entries(d.fam || {})) Object.assign(CORR.fam[k] ||= {}, v);
+    CORR.log.push(...(d.log || []).filter(l => !CORR.log.some(m => m.t === l.t && m.k === l.k)));
+    CORR.log.sort((x, y) => x.t - y.t);
+    await saveCorrections(); toast(`Imported corrections from ${f.name}`);
+  } catch { toast('That file isn’t an Insight Tree corrections file (.itfix)'); }
+};
+$('btnCorrClear').onclick = async () => {
+  if (!corrCount()) return;
+  if (!confirm(`Remove all ${corrCount()} corrections on this device? Export them first if you want to keep them.`)) return;
+  CORR = { v: 1, cats: {}, subs: {}, fam: {}, g: {}, log: [] }; await saveCorrections(); toast('Corrections cleared');
+};
+
 // ---------------------------------------------------------------- Good Land maps
 let GL = null, GLX = null, GL_OLD = false;   // map data and name lookup
 const glCache = new Map();
@@ -1557,6 +1825,8 @@ $('btnMaps').onclick = () => {
 
 // ---------------------------------------------------------------- start
 (async function boot() {
+  try { REF = await (await fetch('reference.json')).json(); } catch (e) { console.warn('reference list not loaded', e); }
+  try { const c = await DB.get('corrections'); if (c && c.v === 1) CORR = { cats: {}, subs: {}, fam: {}, g: {}, log: [], ...c }; } catch {}
   try {
     const src = await DB.get('source');
     const ix = await DB.get('index');
@@ -1565,7 +1835,7 @@ $('btnMaps').onclick = () => {
   await loadGoodLand();
   let lg = null; try { lg = localStorage.getItem('legend'); } catch {}
   if (lg === '0' || (lg === null && window.innerWidth < 1280)) $('legend').classList.remove('open');
-  window.__irt = { get T() { return T; }, graph, nodeLabel, get GL() { return GL; }, mapView, glMatches, spanOf, timelineFor, timeline, connections, nameType, kinship, resolve, sub, entry: r => entry(r), categorize, freshConnections, resolveName, startTree, options };
+  window.__irt = { get T() { return T; }, graph, nodeLabel, get GL() { return GL; }, mapView, glMatches, spanOf, timelineFor, timeline, connections, nameType, get IX() { return IX; }, specKey, kinship, resolve, sub, entry: r => entry(r), categorize, freshConnections, resolveName, startTree, options, famLabel, familyOf, select, expandHub, branch, relocateAll, openCorrect, subOf, get CORR() { return CORR; } };
   show(SRC ? 'vHome' : 'vWelcome');
   // on this PC (localhost) skip the offline cache so every revision shows up right away
   const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);

@@ -187,6 +187,15 @@
       <p class="hint">The maps are read from your own copy and kept on this device, the same as Insight.</p>
       <div id="glProgress"></div>
 
+      <h2 class="label">Corrections</h2>
+      <div id="corrInfo" class="card"></div>
+      <div class="row wrap">
+        <button id="btnCorrExport" class="btn">Export corrections</button>
+        <label class="btn file-btn">Import corrections<input id="fileCorr" type="file" accept=".itfix,application/json" hidden></label>
+        <button id="btnCorrClear" class="btn ghost">Clear</button>
+      </div>
+      <p class="hint">Use <b>Correct</b> on any entry's card to fix its category or family. Corrections stay on this device; export them as an Insight Tree corrections file (.itfix) to send in or to load on another device.</p>
+
       <h2 class="label">Saved trees</h2>
       <div class="row wrap">
         <button id="btnExport" class="btn">Export trees</button>
