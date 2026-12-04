@@ -5,8 +5,11 @@ import { importGoodLand, buildLookup, matchPlaces, bestRef, mapForPage } from '.
 import { createMapView } from './mapui.js';
 import { createTimeline } from './timeline.js';
 import { PEOPLE } from './chronology.js';
+import { buildGeoPaths, drawGeoMap, worldOf } from './geomap.js';
+import { coordOf, nk } from './goodland.js';
+import { GAZETTEER } from './gazetteer.js';
 
-const APP_VERSION = '1.8';
+const APP_VERSION = '2.3';
 const BRANCH_LIMIT = 16;   // ask to focus when an entry has more new connections than this
 const HUB_BATCH = 12;      // entries shown on a category branch before "+N more"
 const BATCH = 30;          // connections shown per batch ("+N more" for the rest)
@@ -524,8 +527,16 @@ const graph = createGraph($('graphCanvas'), {
   onCamera: c => backdrop?.parallax(c.x, c.y),
   // family first, so relatives sit together around their person
   group: k => T?.nodes[k]?.rel ? 0 : isQuery(k) ? 2 : k.startsWith('M|') ? 3 : 1,
+  // a city branch shown on the map: its circles sit on their real locations
+  geo: k => (GEO && !GEO.leaving ? GEO.pos.get(k) : null) || (FAM ? FAM.pos.get(k) : null) || null,
+  mini: k => !!(GEO && !GEO.leaving && GEO.pos.has(k)),
+  hidden: k => !!(FAM && FAM.hidden.has(k)),
+  edgePath: k => (FAM && FAM.paths.get(k)) || null,
+  underlay: (ctx, v) => { if (GEO && !GEO.leaving && (!T.nodes[GEO.hub] || T.nodes[GEO.hub].pending)) { GEO.leaving = true; GEO.t0 = v.now; graph.relayout([]); } if (GEO) { const done = drawGeoMap(ctx, geoPaths(), GEO, v); if (done && GEO.leaving) GEO = null; } },
   // when a search branch is selected, everything else steps back
   isolate: k => {
+    if (GEO && !GEO.leaving) return GEO.keep;
+    if (FAM) return FAM.keep;
     let q = k; while (q && !isQuery(q)) q = T?.nodes[q]?.par;
     if (!q) return null;
     const keep = new Set(); let p = q; while (p) { keep.add(p); p = T.nodes[p]?.par; }
@@ -557,7 +568,7 @@ function startTree(key) {
   T.nodes[key] = { par: null, exp: false };
   $('title').textContent = T.name;
   show('vTree');
-  graph.setTree(T);
+  GEO = null; FAM = null; graph.setTree(T);
   graph.relayout([key], false);
   graph.snapCamera(key);
   select(key);
@@ -619,7 +630,7 @@ function addConnections(key, list, ctx = key, quiet = false) {
     if (res.auto) auto[nk] = res.guess ? 'guess' : 'context';
     keys.push(nk);
   }
-  const per = isCat(key) ? HUB_BATCH : BATCH;
+  const per = isCat(key) ? (T.nodes[key].cat === 'family' ? 40 : HUB_BATCH) : BATCH;
   const shown = keys.slice(0, per), rest = keys.slice(per);
   for (const k of shown) {
     T.nodes[k] = { par: key, exp: false, ...(auto[k] ? { auto: auto[k] } : {}) };
@@ -657,7 +668,11 @@ function replaceKey(oldK, newK) {
 function select(key, { keepCamera = false } = {}) {
   T.sel = key;
   graph.select(key, crossLinksOf(key));
-  if (!keepCamera) setTimeout(() => graph.focus(key), 30);
+  const geoView = updateGeo(key);
+  // in a family tree, tapping a relative grows the tree a generation further their way
+  const grew = FAM && FAM.pos.has(key) && key !== FAM.person && !T.nodes[key].famExp && growFamily(key);
+  const famView = updateFamily(key, !!grew);
+  if (!keepCamera && !geoView && !famView) setTimeout(() => graph.focus(key), 30);
   renderPanel(key);
   if (key.startsWith('G|')) return statusPicker(key);
   if (isQuery(key)) return statusQuery(key);
@@ -728,7 +743,7 @@ function expandHub(hk) {
   let added = 0;
   // split a bigger category into sub-branches (children, spouses, parents…; cities, regions, waters…)
   const groups = new Map();
-  if (!h.subcat && items.length >= 5 && SUBS[h.cat]) {
+  if (!h.subcat && items.length >= 5 && SUBS[h.cat] && h.cat !== 'family') {
     for (const i of items) {
       const rel = h.cat === 'family' ? kinship(par, i.target) : null;
       const s = subOf(h.cat, i.target, rel);
@@ -759,7 +774,8 @@ function expandHub(hk) {
   } else added = items.length ? addConnections(hk, items, par) : 0;
   T.sel = hk;
   graph.select(hk, []);
-  setTimeout(() => graph.focus(hk), 60);
+  const fv = updateFamily(hk);
+  if (!updateGeo(hk) && !fv) setTimeout(() => graph.focus(hk), 60);
   renderPanel(hk);
   statusHub(hk, added ? '' : 'These are already elsewhere in your tree.');
   autosave();
@@ -774,6 +790,8 @@ function tapMore(moreKey) {
   delete T.nodes[moreKey];
   for (const k of shown) if (!T.nodes[k]) { T.nodes[k] = { par: parentKey, exp: false }; const rel = kinship(ctx, k); if (rel) T.nodes[k].rel = rel; }
   if (left.length) T.nodes[moreKey] = { par: parentKey, rest: left, ctx };
+  if (GEO && GEO.hub === parentKey) { GEO = null; updateGeo(parentKey, true); }
+  if (FAM && FAM.keep.has(parentKey)) { FAM = null; updateFamily(parentKey, true); }
   graph.relayout([...shown, ...(left.length ? [moreKey] : [])]);
   T.sel = parentKey;
   graph.select(parentKey, crossLinksOf(parentKey));
@@ -870,6 +888,7 @@ $('status').addEventListener('click', ev => {
   else if (b.dataset.act === 'correct') openCorrect(key);
   else if (b.dataset.act === 'branch') branch(key);
   else if (b.dataset.act === 'openhub') expandHub(key);
+  else if (b.dataset.act === 'geomap') { if (GEO_OFF.has(key)) GEO_OFF.delete(key); else GEO_OFF.add(key); updateGeo(key, true); statusHub(key); }
   else if (b.dataset.act === 'close') closeBranch(key);
   else if (b.dataset.act === 'prune') prune(key);
   else if (b.dataset.act === 'other') statusPicker(key, keyName(key));
@@ -922,7 +941,7 @@ function statusHub(hk, note = '') {
   const kids = hubEntries(hk);
   const more = (T.nodes['M|' + hk]?.rest || []).length;
   status(`<div class="st-head"><b>${esc(nodeLabel(hk))}</b><span class="st-desc">of ${esc(nodeLabel(realParent(hk)))} · ${kids.length + more} ${kids.length + more === 1 ? 'entry' : 'entries'}${more ? ` (${more} in the “+${more}” circle)` : ''}</span></div>${note ? `<div class="st-note">${esc(note)}</div>` : ''}
-    <div class="acts"><button class="btn small" data-act="close">Close branch</button>${readBtn('List them')}<button class="btn small ghost" data-act="prune">Remove this branch</button><button class="btn small ghost" data-open-node="${esc(par)}">Back to ${esc(nodeLabel(par))}</button></div>`);
+    <div class="acts">${geoHubOf(hk) === hk ? `<button class="btn small map-act" data-act="geomap">${GEO_OFF.has(hk) ? 'Show on the map' : 'Hide the map'}</button>` : ''}<button class="btn small" data-act="close">Close branch</button>${readBtn('List them')}<button class="btn small ghost" data-act="prune">Remove this branch</button><button class="btn small ghost" data-open-node="${esc(par)}">Back to ${esc(nodeLabel(par))}</button></div>`);
 }
 
 function statusQuery(qk) {
@@ -1236,7 +1255,7 @@ $('savedList').addEventListener('click', async ev => {
     show('vTree');
     // entries filed under an older category (before a correction or a newer built-in list) move to their branch now
     try { relocateAll(); } catch (e) { console.warn(e); }
-    graph.setTree(T);
+    GEO = null; FAM = null; graph.setTree(T);
     graph.relayout([], true);
     const s = T.nodes[T.sel] ? T.sel : T.root;
     graph.snapCamera(s);
@@ -1379,6 +1398,15 @@ function spanOf(key, allowEstimate = true) {
         for (let i = 0, j = 0; i < ys.length; i++) { while (ys[j] - ys[i] <= win && j < ys.length) j++; if (j - i > best[1] - best[0]) best = [i, j]; }
         from = ys[best[0]]; to = ys[best[1] - 1];
       }
+      // a topic (Exile, Covenant, Bread…) spans many eras: only place it in time when its dates
+      // gather tightly round one event (the Deluge, 2370 B.C.E.), never from a scatter of dates
+      if (type === 'teachings' || type === 'things') {
+        let best = 0;
+        for (let i = 0, j = 0; i < ys.length; i++) { while (j < ys.length && ys[j] - ys[i] <= 40) j++; best = Math.max(best, j - i); }
+        if (ys.length < 2 || best < ys.length * 0.7) { spanCache.set(ck, null); return null; }
+        const tight = []; for (let i = 0, j = 0; i < ys.length; i++) { while (j < ys.length && ys[j] - ys[i] <= 40) j++; if (j - i === best) { tight.push(ys[i], ys[j - 1]); break; } }
+        from = tight[0]; to = tight[1];
+      }
       out = { ...base, from, to, approx: type === 'person', kind: from === to ? 'point' : 'span' };
     } else if (allowEstimate && type === 'person') {
       // no dates: take the middle of the dated people this entry mentions most
@@ -1509,6 +1537,397 @@ $('tzIn').onclick = () => timeline.zoomIn();
 $('tzOut').onclick = () => timeline.zoomOut();
 $('tzFit').onclick = () => timeline.fitAll();
 
+
+
+// how a Good Land place is drawn: a town dot, a region name, a sea or river name, or a mountain
+function placeKind(place) {
+    // the first telling word in the matching Insight entry decides; otherwise a name with no town symbol is an area
+    const KINDS = [['water', /\b(rivers?|sea|lake|gulf|springs?|brook|torrent|waters|pool)\b/i], ['mountain', /\b(mountains?|mount|range|peak|hill)\b/i],
+      ['region', /\b(territory|district|land|region|island|wilderness|peninsula|kingdom|country|plain|valley|province|desert|empire)\b/i], ['city', /\b(city|cities|town|village|site|seaport|port|fortress)\b/i]];
+    const ms = insightMatchesFor(place).filter(m => m.type === 'place' || m.type === 'peoples');
+    const pi = GL.places.indexOf(place);
+    const printed = GL.maps.some(m => (m.marks || []).some(x => x.pi === pi && x.q === 2)); // a town symbol on some map
+    for (const m of ms) {
+      if (m.type === 'peoples') return 'region';
+      const head = (m.desc || '').split(/\s+/).slice(0, 16).join(' ');
+      let best = null, at = 1e9;
+      for (const [k, re] of KINDS) { const i = head.search(re); if (i >= 0 && i < at) { at = i; best = k; } }
+      if (best) return best === 'region' && printed && !/\b(island|wilderness|desert|plain|empire|kingdom)\b/i.test(head) ? 'city' : best;
+    }
+    if (/\b(sea|river|lake|gulf)\b/i.test(place.name)) return 'water';
+    if (/^(mount|mt\.?)\s/i.test(place.base)) return 'mountain';
+    const marks = GL.maps.flatMap(m => (m.marks || []).filter(x => x.pi === pi));
+    return marks.length && marks.every(x => x.q === 0) ? 'region' : 'city';
+  }
+
+
+// ---------------------------------------------------------------- family as a family tree
+// Opening a person's Family branch lays it out like a family tree around that person:
+// parents and ancestors above (grandparents higher still), children and descendants below,
+// spouses and in-laws to the right, brothers, sisters and other relatives to the left.
+let FAM = null;
+const GEN = {
+  father: -1, mother: -1, parent: -1, 'adoptive father': -1, 'adoptive mother': -1, 'adoptive parent': -1, stepfather: -1, uncle: -1, aunt: -1,
+  'father-in-law': -1, 'mother-in-law': -1, 'parent-in-law': -1,
+  grandfather: -2, grandmother: -2, grandparent: -2, 'great-grandparent': -3, 'great-grandfather': -3, 'great-grandmother': -3, ancestor: -3, forefather: -3, progenitor: -3,
+  son: 1, daughter: 1, child: 1, 'firstborn son': 1, 'adoptive son': 1, 'adoptive child': 1, stepdaughter: 1, nephew: 1, niece: 1,
+  'son-in-law': 1, 'daughter-in-law': 1, 'child-in-law': 1,
+  grandson: 2, granddaughter: 2, grandchild: 2, 'great-grandson': 3, 'great-granddaughter': 3, 'great-grandchild': 3, descendant: 3, offspring: 3,
+};
+// which side of the person a relative stands on (generation 0 and the in-laws)
+const famSide = rel => /wife|husband|spouse|concubine|in-law/.test(rel || '') ? 1 : -1;
+function familyHubOf(key) {
+  for (let k = key; k; k = T?.nodes[k]?.par) {
+    const n = T?.nodes[k]; if (!n) return null;
+    if (isCat(k) && n.cat === 'family' && !n.subcat) return n.pending ? null : k;
+  }
+  return null;
+}
+function updateFamily(key, force = false) {
+  const fh = key && familyHubOf(key);
+  const sig = fh ? Object.keys(T.nodes).filter(k => T.nodes[k].par === fh || T.nodes[T.nodes[k].par]?.par === fh).join(',') : '';
+  if (!force && FAM && FAM.hub === fh && FAM.sig === sig) { if (key === fh) famCamera(); return !!fh; }
+  const had = !!FAM;
+  FAM = null;
+  if (!fh) { if (had) graph.relayout([]); return false; }
+  const person = T.nodes[fh].par;
+  // a family tree shows everyone at once: older sub-branches (Children, Spouses…) fold into the family branch
+  for (const sh of Object.keys(T.nodes).filter(k => T.nodes[k].par === fh && isCat(k))) {
+    const pend = T.nodes[sh].pending || [];
+    for (const k of Object.keys(T.nodes)) if (T.nodes[k].par === sh) T.nodes[k].par = fh;
+    if (T.nodes['M|' + sh]) { const r = T.nodes['M|' + sh].rest || []; delete T.nodes['M|' + sh]; pend.push(...r.map(t => ({ k: t, target: t }))); }
+    delete T.nodes[sh];
+    if (pend.length) addConnections(fh, pend.map(i => ({ ...i, target: i.target || resolveName(i.k, person).key })), person, true);
+  }
+  if (T.nodes['M|' + fh]) { const r = T.nodes['M|' + fh].rest; delete T.nodes['M|' + fh]; addConnections(fh, r.map(t => ({ k: t, target: t })), person, true); }
+  for (const k in T.nodes) delete T.nodes[k]._born;
+  const members = Object.keys(T.nodes).filter(k => T.nodes[k].par === fh && !k.startsWith('M|'));
+  if (!members.length) return false;
+  const P = graph.worldPos(person) || { x: 0, y: 0 };
+  const relOf = k => T.nodes[k].rel || kinship(person, k) || 'relative';
+  const kin = (a, b) => (kinship(a, b) || '');
+  const isParentOf = (a, b) => /^(son|daughter|child|firstborn son)$/.test(kin(a, b));   // b is a's child
+  const GAP = 150, ROW = 140;
+  const rowY = g => P.y + g * ROW;
+  const groups = { parents: [], gp: [], anc: [], sib: [], spouse: [], inlawUp: [], kids: [], gkids: [], desc: [], inlawDown: [], uncles: [], nephews: [], cousins: [], other: [] };
+  for (const k of members) {
+    const r = relOf(k);
+    if (/^(father|mother|parent|adoptive father|adoptive mother|adoptive parent|stepfather)$/.test(r)) groups.parents.push(k);
+    else if (/^(grandfather|grandmother|grandparent)$/.test(r)) groups.gp.push(k);
+    else if (/ancestor|forefather|progenitor|great-grand(father|mother|parent)/.test(r)) groups.anc.push(k);
+    else if (/^(brother|sister|sibling|half brother|half sister|twin)$/.test(r)) groups.sib.push(k);
+    else if (/^(wife|husband|spouse|concubine)$/.test(r)) groups.spouse.push(k);
+    else if (/^(father-in-law|mother-in-law|parent-in-law)$/.test(r)) groups.inlawUp.push(k);
+    else if (/^(son|daughter|child|firstborn son|adoptive son|adoptive child|stepdaughter)$/.test(r)) groups.kids.push(k);
+    else if (/^(grandson|granddaughter|grandchild)$/.test(r)) groups.gkids.push(k);
+    else if (/descendant|offspring|great-grand(son|daughter|child)/.test(r)) groups.desc.push(k);
+    else if (/^(son-in-law|daughter-in-law|child-in-law)$/.test(r)) groups.inlawDown.push(k);
+    else if (/^(uncle|aunt)$/.test(r)) groups.uncles.push(k);
+    else if (/^(nephew|niece)$/.test(r)) groups.nephews.push(k);
+    else if (/cousin/.test(r)) groups.cousins.push(k);
+    else groups.other.push(k);
+  }
+  const pos = new Map(), paths = new Map();
+  // lay a row out round wished-for x positions, keeping every circle GAP apart
+  const placeRow = (list, y, wish) => {
+    const items = list.map((k, i) => ({ k, x: wish(k, i) })).sort((p, q) => p.x - q.x);
+    for (let i = 1; i < items.length; i++) items[i].x = Math.max(items[i].x, items[i - 1].x + GAP);
+    const shift = items.length ? (items.reduce((s, p) => s + wish(p.k, 0), 0) - items.reduce((s, p) => s + p.x, 0)) / items.length : 0;
+    for (const p of items) pos.set(p.k, { x: p.x + shift, y });
+  };
+  const centred = (list, cx) => (k) => cx + (list.indexOf(k) - (list.length - 1) / 2) * GAP;
+  // ---- the person's row and the children's row are laid out together, as blocks that never overlap:
+  // [each brother's or sister's children under them] [children with no mother on record, under the person] [each wife's children under her]
+  const parentSpouse = k => groups.spouse.find(s => isParentOf(s, k));
+  const sibOf = k => groups.sib.find(s => isParentOf(s, k));
+  const BLOCK = GAP * 0.5;                              // extra space between families
+  const byName = (x, y) => nodeLabel(x).localeCompare(nodeLabel(y));
+  const ownKids = groups.kids.filter(k => !parentSpouse(k)).sort(byName);
+  // the person's own block sits centred under them
+  ownKids.forEach((k, i) => pos.set(k, { x: P.x + (i - (ownKids.length - 1) / 2) * GAP, y: rowY(1) }));
+  let right = ownKids.length ? P.x + (ownKids.length - 1) / 2 * GAP : P.x - GAP / 2;
+  let left = ownKids.length ? P.x - (ownKids.length - 1) / 2 * GAP : P.x + GAP / 2;
+  // wives to the right; each one's children start after the last block, and she stands just right of their middle,
+  // so the line down from her marriage line lands in the middle of her own children
+  let prevX = P.x;
+  for (const s of groups.spouse) {
+    const kids = groups.kids.filter(k => parentSpouse(k) === s).sort(byName);
+    if (kids.length) {
+      const x0 = right + GAP + (right > P.x - GAP ? BLOCK : 0);
+      kids.forEach((k, i) => pos.set(k, { x: x0 + i * GAP, y: rowY(1) }));
+      right = x0 + (kids.length - 1) * GAP;
+      const centre = (x0 + right) / 2;
+      const sx = Math.max(prevX + GAP, centre + GAP / 2);
+      pos.set(s, { x: sx, y: P.y });
+      prevX = sx;
+    } else { pos.set(s, { x: prevX + GAP, y: P.y }); prevX += GAP; }
+  }
+  // brothers and sisters to the left; one with children stands over them
+  let sibX = P.x;
+  const sibsKids = groups.sib.map(s => [s, groups.nephews.filter(n => sibOf(n) === s).sort(byName)]);
+  sibsKids.sort((x, y) => (x[1].length > 0) - (y[1].length > 0));   // the childless ones nearest the person
+  for (const [s, kids] of sibsKids) {
+    if (kids.length) {
+      const x1 = left - GAP - BLOCK;
+      kids.forEach((k, i) => pos.set(k, { x: x1 - (kids.length - 1 - i) * GAP, y: rowY(1) }));
+      const x0 = x1 - (kids.length - 1) * GAP;
+      left = x0;
+      const sx = Math.min(sibX - GAP, (x0 + x1) / 2);
+      pos.set(s, { x: sx, y: P.y }); sibX = sx;
+    } else { pos.set(s, { x: sibX - GAP, y: P.y }); sibX -= GAP; }
+  }
+  // nephews and nieces whose parent isn't on the branch: beyond the left edge
+  groups.nephews.filter(n => !sibOf(n)).forEach(k => { left -= GAP; pos.set(k, { x: left, y: rowY(1) }); });
+  const cousinX0 = Math.min(P.x, ...groups.sib.map(s => pos.get(s).x)) - GAP;
+  groups.cousins.forEach((k, i) => pos.set(k, { x: cousinX0 - GAP * i, y: P.y }));
+  // parents above (father left, mother right), grandparents above their own child, ancestors higher
+  groups.parents.sort((x, y) => (/mother/.test(relOf(x)) ? 1 : 0) - (/mother/.test(relOf(y)) ? 1 : 0));
+  placeRow(groups.parents, rowY(-1), centred(groups.parents, P.x));
+  let inlawX = Math.max(P.x, ...groups.parents.map(p => pos.get(p).x)) + GAP;
+  groups.inlawUp.forEach(k => { const sp = groups.spouse.find(s => isParentOf(k, s)) || groups.spouse[0]; const x = Math.max(inlawX, sp ? pos.get(sp).x : P.x + GAP * 2); pos.set(k, { x, y: rowY(-1) }); inlawX = x + GAP; });
+  const parentOfGp = k => groups.parents.find(p => isParentOf(k, p));
+  placeRow(groups.gp, rowY(-2), (k, i) => { const p = parentOfGp(k); return p ? pos.get(p).x + (i % 2 ? GAP / 2 : -GAP / 2) : centred(groups.gp, P.x)(k); });
+  placeRow(groups.anc, rowY(groups.gp.length ? -3 : -2), centred(groups.anc, P.x));
+  const leftOf = (row) => Math.min(P.x, ...[...pos.values()].filter(p => p.y === row).map(p => p.x));
+  groups.uncles.forEach((k, i) => pos.set(k, { x: leftOf(rowY(-1)) - GAP * (i + 1), y: rowY(-1) }));
+  groups.inlawDown.forEach((k, i) => { const right = Math.max(P.x, ...groups.kids.map(c => pos.get(c).x)); pos.set(k, { x: right + GAP * (i + 1), y: rowY(1) }); });
+  const kidOf = k => groups.kids.find(c => isParentOf(c, k));
+  placeRow(groups.gkids, rowY(2), (k, i) => { const c = kidOf(k); return c ? pos.get(c).x : centred(groups.gkids, P.x)(k); });
+  placeRow(groups.desc, rowY(groups.gkids.length ? 3 : 2), centred(groups.desc, P.x));
+  // anyone the list can't place: a column at the far left
+  const farLeft = Math.min(P.x, ...[...pos.values()].map(p => p.x)) - GAP * 1.4;
+  groups.other.forEach((k, i) => pos.set(k, { x: farLeft - Math.floor(i / 4) * GAP, y: P.y + ((i % 4) - 1.5) * 70 }));
+  // the connecting lines: up or down to a bar halfway between generations, across, and on to the circle
+  const mid = (g1, g2) => (rowY(g1) + rowY(g2)) / 2;
+  for (const k of groups.parents) paths.set(k, { a: person, midY: mid(0, -1) });
+  for (const k of groups.sib) paths.set(k, { a: person, midY: mid(0, -1) });
+  for (const k of groups.spouse) paths.set(k, { a: person, mode: 'h' });
+  for (const k of groups.cousins) { const u = groups.uncles.find(x => isParentOf(x, k)); paths.set(k, u ? { a: u, midY: mid(-1, 0) } : { a: person, midY: mid(0, -1), dash: true }); }
+  for (const k of groups.inlawUp) { const sp = groups.spouse.find(s => isParentOf(k, s)) || groups.spouse[0]; paths.set(k, sp ? { a: sp, midY: mid(0, -1) } : { a: person, midY: mid(0, -1), dash: true }); }
+  for (const k of groups.gp) { const p = parentOfGp(k); paths.set(k, p ? { a: p, midY: mid(-1, -2) } : { a: groups.parents[0] || person, midY: mid(-1, -2) }); }
+  for (const k of groups.anc) paths.set(k, { a: groups.gp[0] || groups.parents[0] || person, midY: groups.gp.length ? mid(-2, -3) : mid(-1, -2), dash: true });
+  for (const k of groups.uncles) paths.set(k, groups.gp.length ? { a: groups.gp[0], midY: mid(-1, -2) } : { a: groups.parents[0] || person, midY: mid(-1, -2), dash: !groups.parents.length });
+  // each mother's children hang from their own bar under her marriage line, a little lower than the last
+  // the line down to a wife's children leaves her marriage line just beside her
+  for (const k of groups.kids) { const s = parentSpouse(k); paths.set(k, s ? { a: s, dx: -GAP / 2, midY: mid(0, 1) } : { a: person, midY: mid(0, 1) }); }
+  for (const k of groups.inlawDown) { const c = groups.kids.find(x => /^(wife|husband)$/.test(kin(x, k))); paths.set(k, c ? { a: c, mode: 'h' } : { a: person, midY: mid(0, 1), dash: true }); }
+  for (const k of groups.gkids) { const c = kidOf(k); paths.set(k, c ? { a: c, midY: mid(1, 2) } : { a: person, midY: mid(1, 2), dash: true }); }
+  for (const k of groups.desc) paths.set(k, { a: groups.gkids[0] || groups.kids[0] || person, midY: groups.gkids.length ? mid(2, 3) : mid(1, 2), dash: true });
+  for (const k of groups.nephews) { const s = sibOf(k); paths.set(k, s ? { a: s, midY: mid(0, 1) } : { a: person, midY: mid(0, 1), dash: true }); }
+  for (const k of groups.other) paths.set(k, { a: person, mode: 'h', dash: true });
+  // ---- generations added by tapping a relative: their children below them, or their parents above,
+  // one row at a time outward, each family kept in its own block
+  const rowOf = k => Math.round((pos.get(k).y - P.y) / ROW);
+  const famKids = k => Object.keys(T.nodes).filter(c => T.nodes[c].par === k && T.nodes[c].fam);
+  for (const dir of [1, -1]) {
+    for (let r = dir; Math.abs(r) <= 12; r += dir) {
+      const anchors = [...pos.keys()].filter(k => pos.get(k) && rowOf(k) === r && famKids(k).some(c => T.nodes[c].fam === dir));
+      if (!anchors.length) continue;
+      // a relative whose children were added stands with their wives (or husband) beside them on the same row
+      const spousesOf = an => famKids(an).filter(c => T.nodes[c].fam === 'sp');
+      if (dir === 1 && anchors.some(an => spousesOf(an).length)) {
+        const yr = rowY(r), grouped = new Set();
+        const runits = [];
+        for (const k of [...pos.keys()].filter(k => pos.get(k).y === yr)) {
+          if (grouped.has(k)) continue;
+          const sps = anchors.includes(k) ? spousesOf(k) : [];
+          sps.forEach(s => grouped.add(s));
+          runits.push({ ks: [k, ...sps], x: pos.get(k).x + sps.length * GAP / 2, fixedFirst: true });
+        }
+        runits.sort((p, q) => p.x - q.x);
+        let e2 = -Infinity;
+        const pl = runits.map(u => { const w = (u.ks.length - 1) * GAP; let x0 = u.x - w / 2; if (x0 < e2) x0 = e2; e2 = x0 + w + GAP; return { u, x0 }; });
+        for (const { u, x0 } of pl) u.ks.forEach((k, i) => pos.set(k, { x: x0 + i * GAP, y: yr }));
+        for (const an of anchors) spousesOf(an).forEach((s, i, arr) => paths.set(s, { a: i ? arr[i - 1] : an, mode: 'h' }));
+      }
+      const y = rowY(r + dir);
+      // the next row's units: what's already there (one unit each) and each anchor's new block
+      const units = [...pos.keys()].filter(k => pos.get(k).y === y).map(k => ({ ks: [k], x: pos.get(k).x }));
+      for (const an of anchors) {
+        const ks = famKids(an).filter(c => T.nodes[c].fam === dir).sort((p, q) => nodeLabel(p).localeCompare(nodeLabel(q)));
+        // children go under their mother when she is known: one block per mother, dropping from her marriage line
+        const sps = dir === 1 ? spousesOf(an) : [];
+        const momOf = c => sps.find(s => isParentOf(s, c));
+        const own = ks.filter(c => !momOf(c));
+        if (own.length) { units.push({ ks: own, x: pos.get(an).x, an }); for (const c of own) paths.set(c, { a: an, midY: (pos.get(an).y + y) / 2 }); }
+        for (const s of sps) {
+          const kids = ks.filter(c => momOf(c) === s); if (!kids.length) continue;
+          units.push({ ks: kids, x: pos.get(s).x - GAP / 2, an });
+          for (const c of kids) paths.set(c, { a: s, dx: -GAP / 2, midY: (pos.get(an).y + y) / 2 });
+        }
+      }
+      units.sort((p, q) => p.x - q.x);
+      // push the units apart so no two circles are closer than GAP (and families get a little extra room)
+      let edge = -Infinity;
+      const placed = units.map(u => {
+        const w = (u.ks.length - 1) * GAP;
+        let x0 = u.x - w / 2;
+        if (x0 < edge) x0 = edge;
+        edge = x0 + w + GAP + (u.an ? BLOCK / 2 : 0);
+        return { u, x0 };
+      });
+      const shift = placed.reduce((s, p) => s + (p.u.x - (p.x0 + (p.u.ks.length - 1) * GAP / 2)), 0) / placed.length;
+      for (const { u, x0 } of placed) u.ks.forEach((k, i) => pos.set(k, { x: x0 + shift + i * GAP, y }));
+    }
+  }
+  // the family branch point itself steps out of the way
+  pos.set(fh, { x: P.x, y: P.y });
+  const hidden = new Set([fh]);
+  const keep = new Set([fh, person]);
+  for (let p = T.nodes[person]?.par; p; p = T.nodes[p]?.par) keep.add(p);
+  const st = [fh]; while (st.length) { const c = st.pop(); keep.add(c); for (const x in T.nodes) if (T.nodes[x].par === c) st.push(x); }
+  const sig2 = Object.keys(T.nodes).filter(k => T.nodes[k].par === fh || T.nodes[T.nodes[k].par]?.par === fh).join(',');
+  FAM = { hub: fh, person, pos, paths, hidden, keep, sig: sig2 };
+  graph.relayout([]);
+  famCamera();
+  autosave();
+  return true;
+}
+
+// tapping a relative in the family tree: add their children (below the person) or their parents (above)
+function growFamily(key) {
+  const n = T.nodes[key]; if (!n || !FAM) return false;
+  n.famExp = true;
+  const P = graph.worldPos(FAM.person), M = FAM.pos.get(key);
+  const row = P && M ? Math.round((M.y - P.y) / 140) : 0;
+  const rel = n.rel || '';
+  const up = row < 0 || (row === 0 && /wife|husband|spouse|concubine/.test(rel));
+  const want = up ? /^(father|mother|parent|adoptive father|adoptive mother)$/ : /^(son|daughter|child|firstborn son|adoptive son)$/;
+  const added = [];
+  for (const [c, l] of familyOf(key.replace(/^S\|/, ''))) {
+    const k = 'S|' + c;
+    if (!want.test(l) || T.nodes[k] || !resolve(k)) continue;
+    T.nodes[k] = { par: key, exp: false, rel: l, fam: up ? -1 : 1 };
+    added.push(k);
+  }
+  // their mothers (or fathers), so each child can stand under the right parent
+  if (!up) {
+    const mine = familyOf(key.replace(/^S\|/, ''));
+    const seen = new Set();
+    for (const c of added) for (const [x, l] of familyOf(c.slice(2))) {
+      const k = 'S|' + x;
+      // a man's children come with their mother, a woman's with their father
+      const g = genderOf(key.replace(/^S\|/, ''));
+      if (!(g === 'm' ? /^mother$/ : g === 'f' ? /^father$/ : /^(mother|father)$/).test(l) || k === key || seen.has(k) || T.nodes[k] || !resolve(k)) continue;
+      seen.add(k);
+      T.nodes[k] = { par: key, exp: false, rel: mine.get(x) || (l === 'mother' ? 'wife' : 'husband'), fam: 'sp' };
+    }
+  }
+  if (!added.length) { toast(up ? `No parents of ${nodeLabel(key)} on record` : `No children of ${nodeLabel(key)} on record`); return false; }
+  toast(`${added.length} ${up ? (added.length === 1 ? 'parent' : 'parents') : (added.length === 1 ? 'child' : 'children')} of ${nodeLabel(key)} added`);
+  autosave();
+  return true;
+}
+function famCamera() {
+  if (!FAM) return;
+  const ps = [...FAM.pos.values(), graph.worldPos(FAM.person)].filter(Boolean);
+  const x0 = Math.min(...ps.map(p => p.x)), x1 = Math.max(...ps.map(p => p.x)), y0 = Math.min(...ps.map(p => p.y)), y1 = Math.max(...ps.map(p => p.y));
+  setTimeout(() => graph.focusBox(x0 - 90, y0 - 50, x1 + 90, y1 + 70), 40);
+}
+
+// ---------------------------------------------------------------- city branch on the map
+// Opening Places › Cities slides a map in from the right, and the city circles move onto their
+// real locations. The map reaches in under the Insight panel; closing the panel shows all of it.
+let GEO = null, GEO_PATHS = null, GEO_PATHS_FOR = null;
+const GEO_OFF = new Set();          // city branches the user chose to see without the map
+function geoPaths() {
+  if (GEO_PATHS_FOR !== GL) { GEO_PATHS_FOR = GL; GEO_PATHS = GL?.atlas ? buildGeoPaths(GL.atlas) : null; }
+  return GEO_PATHS;
+}
+// [lat, lon] for a place in the tree, from the atlas (or the list of well-known sites)
+function placeLL(key) {
+  const r = resolve(key); if (!r) return null;
+  if (GL) for (const p of glMatches(key)) {
+    const pi = GL.places.indexOf(p);
+    const ll = GL.atlas?.places?.[pi]?.ll || coordOf(p);
+    if (ll) return ll;
+  }
+  const e = entry(r);
+  return GAZETTEER[nk(displayName(e))] || GAZETTEER[nk(e.name.replace(/\s*,\s*[IVX]+$/, ''))] || null;
+}
+// the city branch a node belongs to (the branch itself, or one of its cities or their branches)
+function geoHubOf(key) {
+  let k = key;
+  while (k) {
+    const n = T?.nodes[k]; if (!n) return null;
+    if (isCat(k) && n.cat === 'place' && !n.pending) {
+      const kidsHubs = Object.keys(T.nodes).some(c => T.nodes[c].par === k && isCat(c));
+      if (n.subcat === 'cities' || (!n.subcat && !kidsHubs)) return k;
+      return null;
+    }
+    k = n.par;
+  }
+  return null;
+}
+function updateGeo(key, force = false) {
+  const hk = key && geoHubOf(key);
+  const want = hk && !GEO_OFF.has(hk) ? hk : null;
+  if (!force && GEO && !GEO.leaving && GEO.hub === want) { if (key === want) geoCamera(); return true; }
+  if (GEO && !GEO.leaving) { GEO.leaving = true; GEO.t0 = performance.now(); graph.relayout([]); }
+  if (!want) return false;
+  const cities = Object.keys(T.nodes).filter(k => T.nodes[k].par === want && k.startsWith('S|'));
+  const lls = cities.map(k => [k, placeLL(k)]).filter(([, ll]) => ll);
+  if (lls.length < 2) return false;
+  const h = graph.worldPos(want) || { x: 0, y: 0 };
+  // fit the cities into about 760 tree units, but don't spread a tight cluster across the screen
+  const ws = lls.map(([k, ll]) => [k, worldOf(ll)]);
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const [, [x, y]] of ws) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  const span = Math.max(x1 - x0, y1 - y0, 0.35);
+  const S = 760 / span;
+  const bw = (x1 - x0) * S, bh = (y1 - y0) * S;
+  // the map sits to the right of the branch point, level with it
+  const cx = h.x + 230 + bw / 2, cy = h.y;
+  const ox = cx - (x0 + x1) / 2 * S, oy = cy - (y0 + y1) / 2 * S;
+  const pos = new Map(ws.map(([k, [x, y]]) => [k, { x: ox + x * S, y: oy + y * S }]));
+  const pad = 120;
+  const box = { x0: cx - bw / 2, y0: cy - bh / 2, x1: cx + bw / 2, y1: cy + bh / 2 };
+  // the map runs on past the cities to the right, under the Insight panel
+  const frame = { x0: box.x0 - pad, y0: box.y0 - pad, x1: box.x1 + Math.max(pad, bw * 0.55 + 320), y1: box.y1 + pad };
+  const keep = new Set([want]);
+  for (let p = T.nodes[want].par; p; p = T.nodes[p]?.par) keep.add(p);
+  const st = [want]; while (st.length) { const c = st.pop(); keep.add(c); for (const x in T.nodes) if (T.nodes[x].par === c) st.push(x); }
+  GEO = { hub: want, S, ox, oy, pos, box, frame, keep, t0: performance.now(), leaving: false, pts: [...pos.values()].map(p => [p.x, p.y]),
+    refs: geoRefs(frame, S, ox, oy, new Set(lls.map(([k]) => nk(displayName(entry(resolve(k))))))) };
+  graph.relayout([]);
+  geoCamera();
+  return true;
+}
+// points of reference printed on the map: seas, rivers, regions, mountains and the main cities
+function geoRefs(f, S, ox, oy, skip) {
+  if (!GL?.atlas?.places) return [];
+  const lon0 = (f.x0 - ox) / S / Math.cos(31.5 * Math.PI / 180), lon1 = (f.x1 - ox) / S / Math.cos(31.5 * Math.PI / 180);
+  const lat1 = -(f.y0 - oy) / S, lat0 = -(f.y1 - oy) / S;
+  const out = [];
+  GL.places.forEach((p, pi) => {
+    const ll = GL.atlas.places[pi]?.ll; if (!ll || p.see) return;
+    if (ll[0] < lat0 || ll[0] > lat1 || ll[1] < lon0 || ll[1] > lon1) return;
+    if (skip.has(nk(p.base))) return;
+    const kind = /^(jordan|nile|euphrates|tigris|kishon|jabbok|arnon|pharpar|abana|kidron)$/i.test(p.base) ? 'water' : placeKind(p), imp = p.refs.length;
+    const jer = /^jerusalem$/i.test(p.base);
+    // what earns a label: Jerusalem always; seas and rivers; big regions; the most-mapped towns and mountains
+    const rank = jer ? 1000 : kind === 'water' ? 200 + imp * 3 : kind === 'region' ? 100 + imp * 2 : kind === 'mountain' ? (imp >= 4 ? 60 + imp : -1) : (imp >= 7 ? 40 + imp : -1);
+    if (rank < 0) return;
+    const [wx, wy] = worldOf(ll);
+    out.push({ x: ox + wx * S, y: oy + wy * S, text: p.base, kind, rank });
+  });
+  // the seas: the atlas has their water but no index entry, so their names go on the water here
+  const SEAS = [['Great Sea', [[33.9, 27.5], [33.6, 23.5], [34.4, 18.5], [33.2, 33.6], [32.6, 34.2]], 0],
+    ['Salt Sea', [[31.47, 35.49], [31.3, 35.47], [31.62, 35.52], [31.15, 35.44]], 70], ['Sea of Galilee', [[32.82, 35.59], [32.75, 35.6], [32.88, 35.62]], 110], ['Red Sea', [[21, 38.3], [27.4, 34.4]], 0],
+    ['Black Sea', [[43.2, 34.5]], 0], ['Persian Gulf', [[27.2, 51]], 0]];
+  for (const [name, seeds, minS] of SEAS) {
+    const alts = seeds.filter(([la, lo]) => la > lat0 && la < lat1 && lo > lon0 && lo < lon1).map(ll => { const [wx, wy] = worldOf(ll); return [ox + wx * S, oy + wy * S]; });
+    if (!alts.length) continue;
+    out.push({ x: alts[0][0], y: alts[0][1], alts, text: name, kind: 'water', rank: 500 + (minS ? 0 : 50), minS, sea: true });
+  }
+  return out.sort((a, b) => b.rank - a.rank).slice(0, 60);
+}
+function geoCamera() {
+  if (!GEO) return;
+  const h = graph.worldPos(GEO.hub) || { x: GEO.box.x0, y: GEO.box.y0 };
+  const b = GEO.box;
+  setTimeout(() => graph.focusBox(Math.min(h.x, b.x0) - 90, Math.min(h.y, b.y0) - 70, b.x1 + 110, Math.max(h.y, b.y1) + 70), 40);
+}
 
 // ---------------------------------------------------------------- corrections
 const REL_CHOICES = ['father', 'mother', 'son', 'daughter', 'husband', 'wife', 'concubine', 'brother', 'sister', 'grandfather', 'grandmother', 'grandson', 'granddaughter',
@@ -1716,6 +2135,12 @@ function glMatches(key) {
       const ctx = (s.desc || '') + ' ' + s.paras.slice(0, 4).map(p => p.t).join(' ');
       out = matchPlaces(GL, GLX, e.name.replace(/\s*,\s*[IVX]+$/, ''), ctx);
       if (!out.length) { const dn = displayName(e); if (dn !== e.name) out = matchPlaces(GL, GLX, dn, ctx); }
+      // several places share the name: the one whose map note ("Judah", "Zebulun") or other name the entry mentions comes first
+      if (out.length > 1) {
+        const t = ctx.toLowerCase();
+        const score = p => [p.note || '', ...(p.alts || [])].flatMap(x => x.toLowerCase().split(/[^a-z]+/)).filter(w => w.length > 3).reduce((n, w) => n + (t.includes(w.slice(0, Math.max(4, w.length - 1))) ? 1 : 0), 0);
+        out = out.map((p, i) => [p, score(p), i]).sort((x, y) => y[1] - x[1] || x[2] - y[2]).map(x => x[0]);
+      }
     }
   }
   glCache.set(key, out);
@@ -1762,25 +2187,7 @@ const mapView = createMapView({
 }, {
   insightMatches: insightMatchesFor,
   // how a place is drawn: a town dot, a region name, a sea or river name, or a mountain
-  placeKind: place => {
-    // the first telling word in the matching Insight entry decides; otherwise a name with no town symbol is an area
-    const KINDS = [['water', /\b(rivers?|sea|lake|gulf|springs?|brook|torrent|waters|pool)\b/i], ['mountain', /\b(mountains?|mount|range|peak|hill)\b/i],
-      ['region', /\b(territory|district|land|region|island|wilderness|peninsula|kingdom|country|plain|valley|province|desert|empire)\b/i], ['city', /\b(city|cities|town|village|site|seaport|port|fortress)\b/i]];
-    const ms = insightMatchesFor(place).filter(m => m.type === 'place' || m.type === 'peoples');
-    const pi = GL.places.indexOf(place);
-    const printed = GL.maps.some(m => (m.marks || []).some(x => x.pi === pi && x.q === 2)); // a town symbol on some map
-    for (const m of ms) {
-      if (m.type === 'peoples') return 'region';
-      const head = (m.desc || '').split(/\s+/).slice(0, 16).join(' ');
-      let best = null, at = 1e9;
-      for (const [k, re] of KINDS) { const i = head.search(re); if (i >= 0 && i < at) { at = i; best = k; } }
-      if (best) return best === 'region' && printed && !/\b(island|wilderness|desert|plain|empire|kingdom)\b/i.test(head) ? 'city' : best;
-    }
-    if (/\b(sea|river|lake|gulf)\b/i.test(place.name)) return 'water';
-    if (/^(mount|mt\.?)\s/i.test(place.base)) return 'mountain';
-    const marks = GL.maps.flatMap(m => (m.marks || []).filter(x => x.pi === pi));
-    return marks.length && marks.every(x => x.q === 0) ? 'region' : 'city';
-  },
+  placeKind,
   openInsight: key => {
     if (!IX) return toast('Load the Insight PDFs first (Settings)');
     if (T && T.nodes[key]) { show('vTree'); select(key); graph.focus(key); return; }

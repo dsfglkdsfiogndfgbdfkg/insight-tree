@@ -1,4 +1,4 @@
-# Insight Research Tree · version 1.8
+# Insight Research Tree · version 2.3
 
 A visual research tree for people and places in *Insight on the Scriptures*. The app reads your own copies of the two Insight PDFs (it-1 and it-2) on your device and builds a searchable index. Nothing is uploaded anywhere.
 
@@ -50,6 +50,14 @@ To load a newer printing later: **Settings → Load Insight PDFs**. You can repl
 - Drag sideways to move through time (it stops where you let go), drag up and down for more rows, pinch or scroll to zoom. Tap a bar for its dates, then **Place this in time** to make it the subject, or **Show in tree**.
 - Dates for the main people come from a basic Bible chronology built into the app; everything else comes from the dates in your Insight PDFs.
 
+## Family as a family tree
+
+Tapping a person's **Family** dot opens everyone in it at once, drawn as a family tree with straight lines: one generation per row. Parents are on the row above, joined to the person by a bar, and brothers and sisters hang from the same bar beside them. Grandparents are above their own child, and ancestors higher still. Wives and husbands sit on a line to the right, and each mother's children sit together on the row below, right under her. Each family keeps to its own block, so lines never cross from one generation or family into another: a brother's or sister's children sit under that brother or sister, the person's children whose mother isn't recorded sit under the person, and each wife's children sit under that wife. Grandchildren are under their own parent, nephews and nieces are under their mother or father, and dashed lines mark relatives whose exact link isn't known. **Growing the tree:** tap any relative to follow the tree further. Tap a child or grandchild and their children appear on the row below, each under their mother when she's known. The mother is added beside them on their marriage line. Tap a parent or grandparent and their parents appear on the row above, and tap a wife and her parents appear above her. Keep tapping to follow a line as far as the built-in list goes, for example David › Solomon › Rehoboam › Abijah, or David › Jesse › Obed › Boaz and Ruth. Tap anything outside the family to go back to the normal tree.
+
+## Cities on the map
+
+Opening a **Places › Cities & towns** branch in the tree slides a map in from the right, traced from See the Good Land, and the cities shrink to small dots on their real locations, with their names beside them. The map is labeled with points of reference from the Good Land atlas: seas, rivers, regions, mountains, Jerusalem and the main towns. The map reaches in under the Insight panel; hide the panel (the arrow at its top) to see all of it. Tap anything outside that branch and the map slides away and the circles go back. **Hide the map** on the branch's card keeps a branch as a plain list. Cities the atlas can't place stay where they were in the tree.
+
 ## Good Land atlas
 
 - **Settings → Load “See the Good Land” EPUB** reads your own copy of the map book. While it loads, the app rebuilds the book's maps as one real-world atlas: it traces the coastlines, seas and lakes, the Jordan and other rivers, and the road network from the maps, and puts every place at its latitude and longitude. This takes under a minute.
@@ -67,6 +75,10 @@ The app ships with `reference.json`, a list that gives every Insight entry a cat
 If something is wrong, open the entry in the tree and press **Correct** on its card. You can change the category and the sub-branch (for example Teachings & topics › Qualities & conduct), set man or woman, change or remove a family link, or add a relative from the people the entry mentions. Corrections are saved on this device and take effect straight away: the entry moves to its new branch in the open tree, and saved trees are re-sorted when you open them. **Undo my corrections here** puts one entry back to the built-in list.
 
 To send corrections in: **Settings → Corrections → Export corrections** saves a file named like `Insight Tree corrections 2026-12-04.itfix`. Send that file; the fixes get folded into the next version's built-in list. Your own corrections still sit on top after an update, so nothing you fixed is overwritten. **Import corrections** loads an `.itfix` file, for example to copy your fixes from the PC to the iPad.
+
+### Timeline note
+
+Topics such as Exile or Covenant run through many periods, so they are only placed on the timeline when their dates point to one event (the Deluge, for example). Before 2.0, a topic could show a misleading bar picked from scattered dates.
 
 ### What changed in the built-in list in 1.8
 

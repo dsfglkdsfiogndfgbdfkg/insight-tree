@@ -105,6 +105,14 @@ export function createGraph(canvas, opts) {
     // add the user's drag offsets, inherited by everything downstream
     const offTot = k => { let x = 0, y = 0, c = k; while (c) { const n = T.nodes[c]; if (n?.off) { x += n.off.x; y += n.off.y; } c = n?.par; } return { x, y }; };
     for (const k of order) { const p = pos.get(k), o = offTot(k); p.x += o.x; p.y += o.y; }
+    // nodes pinned to a place on a map (opts.geo) move there, and their own branches move with them
+    if (opts.geo) for (const k of order) {
+      const q = opts.geo(k); if (!q) continue;
+      const p = pos.get(k), dx = q.x - p.x, dy = q.y - p.y;
+      const st = [...(K.get(k) || [])];
+      while (st.length) { const c = st.pop(); const pc = pos.get(c); if (pc) { pc.x += dx; pc.y += dy; } st.push(...(K.get(c) || [])); }
+      p.x = q.x; p.y = q.y;
+    }
     return pos;
   }
 
@@ -178,7 +186,7 @@ export function createGraph(canvas, opts) {
     requestAnimationFrame(frame);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    try { drawStars(now); if (T) drawTree(now); } catch (e) { console.warn(e); ctx.restore?.(); }
+    try { drawStars(now); if (T && opts.underlay) { ctx.save(); opts.underlay(ctx, { cam, W, H, dpr, now }); ctx.restore(); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); } if (T) drawTree(now); } catch (e) { console.warn(e); ctx.restore?.(); }
   }
 
   function drawStars() {}
@@ -220,12 +228,29 @@ export function createGraph(canvas, opts) {
     for (const [c] of disp) {
       const p = T.nodes[c].par; if (!p || !disp.get(p)) continue;
       const g = grow.get(c); if (g <= 0) continue;
+      if (opts.hidden?.(c)) continue;
+      // family-tree connectors: straight lines that run vertically and horizontally
+      const spec = opts.edgePath?.(c);
+      if (spec) {
+        const end = pt(c);
+        let a;
+        if (spec.b && disp.get(spec.a) && disp.get(spec.b)) { const A = pt(spec.a), B = pt(spec.b); a = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2]; }
+        else if (disp.get(spec.a)) { a = pt(spec.a); if (spec.dx) a = [a[0] + spec.dx * cam.z, a[1]]; } else continue;
+        ctx.globalAlpha = Math.min(dim(c), 1) * Math.min(1, g * 1.4);
+        ctx.strokeStyle = PALETTE.trunk; ctx.lineWidth = Math.max(1.6, 2.6 * clamp(cam.z, 0.5, 1.1)); ctx.lineJoin = 'miter';
+        ctx.setLineDash(spec.dash ? [5, 5] : []);
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]);
+        if (spec.mode === 'h') ctx.lineTo(end[0], end[1]);
+        else { const my = toScreen(0, spec.midY)[1]; ctx.lineTo(a[0], my); ctx.lineTo(end[0], my); ctx.lineTo(end[0], end[1]); }
+        ctx.stroke(); ctx.setLineDash([]);
+        continue;
+      }
       const [x1, y1] = pt(p), [x2f, y2f] = pt(c);
       const x2 = x1 + (x2f - x1) * g, y2 = y1 + (y2f - y1) * g;
       const isSel = selEdge && ((selEdge[0] === p && selEdge[1] === c) || (selEdge[0] === c && selEdge[1] === p));
-      ctx.globalAlpha = Math.min(dim(c), dim(p));
+      ctx.globalAlpha = Math.min(dim(c), dim(p)) * (opts.mini?.(c) && !isSel ? 0.32 : 1);
       ctx.strokeStyle = isSel ? PALETTE.accent : c.startsWith('Q|') || p.startsWith('Q|') ? PALETTE.accent : PALETTE.trunk;
-      ctx.lineWidth = strokeW(c === T.root ? T.root : c);
+      ctx.lineWidth = opts.mini?.(c) ? 1.1 : strokeW(c === T.root ? T.root : c);
       ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
     }
     ctx.restore();
@@ -249,6 +274,7 @@ export function createGraph(canvas, opts) {
     // labels: the important ones first; a label that would sit on top of another waits until you zoom in
     const pri = k => k === sel ? 0 : k === T.root ? 1 : (selEdge && selEdge.includes(k)) || k === hover ? 2 : k.startsWith('C|') || k.startsWith('Q|') ? 3 : 4;
     placed = [];
+    if (opts.mini) for (const k of order) if (opts.mini(k)) { const [x, y] = pt(k); placed.push([x - 6, y - 6, x + 6, y + 6]); }
     for (const k of [...order].sort((a, b) => pri(a) - pri(b))) drawLabel(k, grow.get(k));
   }
   let placed = [];
@@ -278,11 +304,13 @@ export function createGraph(canvas, opts) {
   }
 
   function drawNode(k, g, now) {
-    if (g <= 0) return;
+    if (g <= 0 || opts.hidden?.(k)) return;
     const f = opts.flags(k), col = colorOf(k);
     const [x, y] = pt(k);
     const { rot, scale } = sway(k, now);
-    const r = Math.max(0.5, radiusOf(k) * cam.z * (0.25 + 0.75 * g) * scale);
+    const mini = opts.mini?.(k);
+    // a city sitting on the map: a small dot of fixed size, so neighbours don't overlap
+    const r = mini ? Math.max(0.5, 5.5 * (0.25 + 0.75 * g) * (k === sel ? 1.25 : 1)) : Math.max(0.5, radiusOf(k) * cam.z * (0.25 + 0.75 * g) * scale);
     if (x < -r * 4 || y < -r * 4 || x > W + r * 4 || y > H + r * 4) return;
     const L = r; // ring radius
     ctx.save();
@@ -317,8 +345,8 @@ export function createGraph(canvas, opts) {
       ctx.beginPath(); ctx.moveTo(x + r * 0.16, y + r * 0.16); ctx.lineTo(x + r * 0.48, y + r * 0.48); ctx.stroke();
     } else {
       // an empty circle in the entry's color (filled with the page color so branches stop at the rim)
-      const lw = strokeW(k);
-      ctx.fillStyle = '#f2f2f2';
+      const lw = mini ? 2.2 : strokeW(k);
+      ctx.fillStyle = mini ? '#ffffff' : '#f2f2f2';
       ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
       ctx.strokeStyle = col.fill; ctx.lineWidth = lw;
       ctx.beginPath(); ctx.arc(x, y, Math.max(0.1, r - lw / 2), 0, TAU); ctx.stroke();
@@ -330,18 +358,18 @@ export function createGraph(canvas, opts) {
       ctx.beginPath(); ctx.arc(x, y, L + 4 * cam.z, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
     }
     if (k === sel || (selEdge && selEdge.includes(k))) {
-      const pr = r + 6 * Math.max(cam.z, 0.6);
-      ctx.strokeStyle = PALETTE.accent; ctx.lineWidth = 2.2;
+      const pr = mini ? r + 4 : r + 6 * Math.max(cam.z, 0.6);
+      ctx.strokeStyle = PALETTE.accent; ctx.lineWidth = mini ? 1.8 : 2.2;
       ctx.beginPath(); ctx.arc(x, y, pr, 0, TAU); ctx.stroke();
     }
-    if (f.pin && g >= 1) {
+    if (f.pin && g >= 1 && !mini) {
       // a small map pin: this place is on the Good Land maps
       const ps = Math.max(5, 6.5 * Math.min(cam.z, 1.1)), px = x - L - ps * 0.9, py = y - ps * 0.6;
       ctx.fillStyle = PALETTE.accent; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.4;
       ctx.beginPath(); ctx.moveTo(px, py + ps * 1.5); ctx.arc(px, py, ps, Math.PI * 0.8, Math.PI * 0.2); ctx.closePath(); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(px, py, ps * 0.38, 0, TAU); ctx.fill();
     }
-    if (f.avail && g >= 1) {
+    if (f.avail && g >= 1 && !mini) {
       const bx = x + L * 0.75, by = y - L * 0.75, bs = Math.max(8.5, 10.5 * Math.min(cam.z, 1.1));
       const txt = '+' + f.avail;
       ctx.font = `700 ${bs}px ${FONT}`;
@@ -354,10 +382,12 @@ export function createGraph(canvas, opts) {
   }
 
   function drawLabel(k, g) {
-    if (g <= 0.15 || k.startsWith('M|')) return;
+    if (g <= 0.15 || k.startsWith('M|') || opts.hidden?.(k)) return;
     const [x, y] = pt(k);
     const important = k === sel || k === T.root || (selEdge && selEdge.includes(k)) || k === hover;
     if (cam.z < 0.3 && !important) return;
+    const mini = opts.mini?.(k);
+    if (mini) return drawMiniLabel(k, g, x, y, important);
     const size = Math.max(clamp(12 * cam.z, 0, 14) * (k === T.root ? 1.15 : 1), important ? 11 : 8.5);
     const r = radiusOf(k) * cam.z;
     const fl = opts.flags(k);
@@ -378,13 +408,37 @@ export function createGraph(canvas, opts) {
     ctx.fillText(text, x, ly);
     ctx.restore();
   }
+  // a map-style label beside a small city dot
+  function drawMiniLabel(k, g, x, y, important) {
+    const size = important ? 11.5 : 10;
+    const text = opts.label(k);
+    ctx.save();
+    ctx.globalAlpha = clamp((g - 0.15) / 0.6, 0, 1) * dim(k);
+    ctx.font = `${important ? 700 : 600} ${size}px ${FONT}`;
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(text).width;
+    // right of the dot, or left if that spot is taken
+    let lx = x + 9, box = [lx - 1, y - size / 2 - 2, lx + tw + 2, y + size / 2 + 2];
+    const hit = b => placed.some(o => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+    if (hit(box)) { lx = x - 9 - tw; box = [lx - 2, box[1], x - 8, box[3]]; }
+    if (!important && hit(box)) { ctx.restore(); return; }
+    placed.push(box);
+    ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(255,255,255,0.92)'; ctx.lineWidth = 3.5;
+    ctx.strokeText(text, lx, y);
+    ctx.fillStyle = k === sel ? PALETTE.accent : '#1f3a1f';
+    ctx.fillText(text, lx, y);
+    ctx.restore();
+  }
   function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
 
   // ---------- hit testing
   function nodeAt(sx, sy) {
     let best = null, bd = Infinity;
     for (const [k] of disp) {
+      if (opts.hidden?.(k)) continue;
       const [x, y] = pt(k);
+      if (opts.mini?.(k)) { const dd = Math.hypot(sx - x, sy - y); if (dd < 11 && dd < bd) { best = k; bd = dd; } continue; }
       const r = Math.max(radiusOf(k) * cam.z, 12) + 6;
       const dd = Math.hypot(sx - x, sy - y);
       if (dd < r && dd < bd) { best = k; bd = dd; }
@@ -398,6 +452,7 @@ export function createGraph(canvas, opts) {
     let best = null, bd = 9;
     for (const [c, d] of disp) {
       const p = T.nodes[c].par; if (!p || !disp.get(p)) continue;
+      if (opts.hidden?.(c) || opts.edgePath?.(c)) continue;
       const [x1, y1] = pt(p), [x2, y2] = pt(c);
       const vx = x2 - x1, vy = y2 - y1, L = vx * vx + vy * vy || 1;
       const t = clamp(((sx - x1) * vx + (sy - y1) * vy) / L, 0.08, 0.92);
@@ -491,6 +546,13 @@ export function createGraph(canvas, opts) {
     select(k, links = []) { sel = k; selEdge = null; crossLinks = links; },
     selectEdge(a, b) { selEdge = [a, b]; sel = null; crossLinks = []; },
     focus, fitAll,
+    // frame a box of world coordinates in the visible part of the canvas
+    focusBox(x0, y0, x1, y1) {
+      const v = visibleRect();
+      const z = clamp(Math.min(v.w / (x1 - x0 + 60), v.h / (y1 - y0 + 60)), 0.04, 1.35);
+      camT = { x: (x0 + x1) / 2 - (v.cx - W / 2) / z, y: (y0 + y1) / 2 - (v.cy - H / 2) / z, z };
+    },
+    worldPos(k) { const d = disp.get(k); return d ? { x: d.tx, y: d.ty } : null; },
     focusEdge(a, b) {
       const A = disp.get(a), B = disp.get(b); if (!A || !B) return;
       focus(a); const v = visibleRect(); camT.x = (A.tx + B.tx) / 2 - (v.cx - W / 2) / camT.z; camT.y = (A.ty + B.ty) / 2 - (v.cy - H / 2) / camT.z;

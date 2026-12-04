@@ -246,7 +246,9 @@ export function createTimeline(els, opts) {
       ctx.fillStyle = i % 2 ? '#e3ddd1' : '#d9d1c2'; ctx.fillRect(x0, pY, x1 - x0, POWER_H);
       ctx.save(); ctx.beginPath(); ctx.rect(x0, pY, x1 - x0, POWER_H); ctx.clip();
       ctx.fillStyle = '#4a4238'; ctx.font = `600 10.5px ${FONT}`;
-      const lx = Math.max(x0 + 8, 8), room = Math.min(x1, w) - lx - 8;
+      // left-aligned from the band's start (or the screen's edge), so "World power" is never cut off
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+      const lx = Math.max(x0 + 8, 8), room = Math.min(x1, w - (x1 > w - 200 ? 190 : 0)) - lx - 8;
       const full = 'WORLD POWER: ' + p.label;
       const txt = ctx.measureText(full).width <= room ? full : ctx.measureText(p.label).width <= room ? p.label : '';
       if (txt) ctx.fillText(txt, lx, pY + (compact ? 15 : 19));
