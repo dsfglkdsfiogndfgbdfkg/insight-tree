@@ -1,4 +1,6 @@
-# Insight Research Tree · version 2.3
+# Insight Research Tree · version 2.5
+
+The home screen has two buttons: **New search**, and **Good Land maps**, which opens the atlas.
 
 A visual research tree for people and places in *Insight on the Scriptures*. The app reads your own copies of the two Insight PDFs (it-1 and it-2) on your device and builds a searchable index. Nothing is uploaded anywhere.
 
@@ -50,9 +52,24 @@ To load a newer printing later: **Settings → Load Insight PDFs**. You can repl
 - Drag sideways to move through time (it stops where you let go), drag up and down for more rows, pinch or scroll to zoom. Tap a bar for its dates, then **Place this in time** to make it the subject, or **Show in tree**.
 - Dates for the main people come from a basic Bible chronology built into the app; everything else comes from the dates in your Insight PDFs.
 
+## Searching by Bible book, chapter or verse
+
+Type a Bible reference in **New search**: a book ("Ruth"), a chapter ("Genesis 22", "Ps 23") or a verse ("John 3:16", "1 Sam 17:4-7", "Jude 9"). Full names and common abbreviations both work. The app lists every Insight entry that cites it, with the passage and the reference highlighted, the entries citing it most first.
+
+- **Pick a chapter or verse to narrow the list:** the buttons show how many citations each one has.
+- **Tap an entry** to open it as a new tree, with the Insight panel scrolled to the cited paragraph.
+- **Tap a reference chip** (for example "Ru 1:8") in the Insight panel to search that reference.
+- **Names that are also books** (Ruth, Job, Daniel) show the Bible results above the people and entries with that name.
+
+The citation list is built on your device from your own Insight volumes the first time you search a reference. It takes about a second and nothing is uploaded.
+
 ## Family as a family tree
 
-Tapping a person's **Family** dot opens everyone in it at once, drawn as a family tree with straight lines: one generation per row. Parents are on the row above, joined to the person by a bar, and brothers and sisters hang from the same bar beside them. Grandparents are above their own child, and ancestors higher still. Wives and husbands sit on a line to the right, and each mother's children sit together on the row below, right under her. Each family keeps to its own block, so lines never cross from one generation or family into another: a brother's or sister's children sit under that brother or sister, the person's children whose mother isn't recorded sit under the person, and each wife's children sit under that wife. Grandchildren are under their own parent, nephews and nieces are under their mother or father, and dashed lines mark relatives whose exact link isn't known. **Growing the tree:** tap any relative to follow the tree further. Tap a child or grandchild and their children appear on the row below, each under their mother when she's known. The mother is added beside them on their marriage line. Tap a parent or grandparent and their parents appear on the row above, and tap a wife and her parents appear above her. Keep tapping to follow a line as far as the built-in list goes, for example David › Solomon › Rehoboam › Abijah, or David › Jesse › Obed › Boaz and Ruth. Tap anything outside the family to go back to the normal tree.
+Tapping a person's **Family** dot opens everyone in it at once, drawn as a family tree with straight lines: one generation per row. Parents are on the row above, joined to the person by a bar, and brothers and sisters hang from the same bar beside them. Grandparents are above their own child, and ancestors higher still. Wives and husbands sit on a line to the right, and each mother's children sit together on the row below, right under her. Each family keeps to its own block, so lines never cross from one generation or family into another: a brother's or sister's children sit under that brother or sister, the person's children whose mother isn't recorded sit under the person, and each wife's children sit under that wife. Grandchildren are under their own parent, nephews and nieces are under their mother or father, and dashed lines mark relatives whose exact link isn't known. **Growing the tree:** tap any relative to follow the tree further. Tap a child or grandchild and their children appear on the row below, each under their mother when she's known. The mother is added beside them on their marriage line. Tap a parent or grandparent and their parents appear on the row above, and tap a wife and her parents appear above her. Keep tapping to follow a line as far as the built-in list goes, for example David › Solomon › Rehoboam › Abijah › Asa, or David › Jesse › Obed › Boaz and Ruth.
+
+**While the family tree is open** the rest of your tree steps out of sight, and the dashed “also mentioned” lines are left off. Tap **Close family tree** on any card in the tree (or Close branch on the Family card) and everything comes back.
+
+**Who is in the family (2.5):** the Family dot now includes every relative on record, not only the ones the person's own article names. The built-in list also reads the family statements in the other articles (“Asa was the son of Abijah”, “Naamah… wife of Solomon”) and adds about 100 links from them. A man's children are drawn under their mother when she is known; she is added to the tree as his wife if she wasn't there yet. Insight names only a few of Solomon's 700 wives and 300 concubines, so his tree shows Naamah (Rehoboam's mother) and no others.
 
 ## Cities on the map
 

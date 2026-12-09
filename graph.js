@@ -245,6 +245,7 @@ export function createGraph(canvas, opts) {
         ctx.stroke(); ctx.setLineDash([]);
         continue;
       }
+      if (opts.hidden?.(p)) continue;
       const [x1, y1] = pt(p), [x2f, y2f] = pt(c);
       const x2 = x1 + (x2f - x1) * g, y2 = y1 + (y2f - y1) * g;
       const isSel = selEdge && ((selEdge[0] === p && selEdge[1] === c) || (selEdge[0] === c && selEdge[1] === p));

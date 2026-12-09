@@ -6,10 +6,11 @@ import { createMapView } from './mapui.js';
 import { createTimeline } from './timeline.js';
 import { PEOPLE } from './chronology.js';
 import { buildGeoPaths, drawGeoMap, worldOf } from './geomap.js';
+import { BIBLE, parseQuery as parseBibleRef, refLabel, buildScriptureIndex } from './scripture.js';
 import { coordOf, nk } from './goodland.js';
 import { GAZETTEER } from './gazetteer.js';
 
-const APP_VERSION = '2.3';
+const APP_VERSION = '2.5';
 const BRANCH_LIMIT = 16;   // ask to focus when an entry has more new connections than this
 const HUB_BATCH = 12;      // entries shown on a category branch before "+N more"
 const BATCH = 30;          // connections shown per batch ("+N more" for the rest)
@@ -239,7 +240,7 @@ $('btnBack').onclick = () => {
   show('vHome');
 };
 $('btnSettings').onclick = () => show('vSettings');
-$('btnNew').onclick = () => { $('q').value = ''; $('suggest').innerHTML = ''; $('pick').innerHTML = ''; $('searchErr').textContent = ''; show('vSearch'); setTimeout(() => $('q').focus(), 50); };
+$('btnNew').onclick = () => { $('q').value = ''; $('bibleRes').innerHTML = ''; $('suggest').innerHTML = ''; $('pick').innerHTML = ''; $('searchErr').textContent = ''; show('vSearch'); setTimeout(() => $('q').focus(), 50); };
 
 // ---------------------------------------------------------------- search
 function suggestions(q) {
@@ -263,6 +264,7 @@ function optionRows(list, attr, likely = new Map()) {
 }
 $('q').addEventListener('input', () => {
   $('searchErr').textContent = ''; $('pick').innerHTML = '';
+  renderBible($('q').value);
   const list = suggestions($('q').value);
   $('suggest').innerHTML = list.map(n => { const o = allOptions(n); const e = entry(o[0]); return `<button class="list-row" data-name="${esc(n)}"><span class="dot ${nameType(n)}"></span><span class="grow"><span class="t">${esc(displayName(e))}</span>${o.length > 1 ? `<span class="s">${o.length} entries</span>` : `<span class="s">${esc(sub(o[0]).desc)}</span>`}</span></button>`; }).join('');
 });
@@ -273,6 +275,7 @@ $('searchForm').addEventListener('submit', ev => {
   if (!v) { $('searchErr').textContent = 'Enter a name first'; return; }
   const k = nameKey(v);
   if (IX.byName.has(k)) return chooseName(k);
+  if (parseBibleRef(v)) { renderBible(v); return; }    // a Bible reference: its results are already listed
   const s = suggestions(v);
   if (s.length) return chooseName(s[0]);
   $('searchErr').textContent = `No entry named “${v}”. Check the spelling or try another name.`;
@@ -285,6 +288,92 @@ function chooseName(k) {
   $('pick').innerHTML = `<p class="pick-title">Which ${esc(displayName(entry(o[0])))} do you mean?</p><div class="list">${optionRows(o, 'opt')}</div>`;
 }
 $('pick').addEventListener('click', ev => { const b = ev.target.closest('[data-opt]'); if (b) startTree(specKey(b.dataset.opt.split('.').map(Number))); });
+
+
+// ---------------------------------------------------------------- Bible book, chapter and verse search
+// "Ruth", "Ruth 2", "John 3:16", "1 Sam 17:4-7": every Insight entry that cites it, with the passage.
+let SCRIPT = null, SCRIPT_FOR = null;
+function scriptIndex() {
+  if (SCRIPT_FOR !== IX) { SCRIPT_FOR = IX; SCRIPT = IX ? buildScriptureIndex(IX.entries) : null; }
+  return SCRIPT;
+}
+let bibleQ = null;
+function renderBible(text, focus = null) {
+  const box = $('bibleRes');
+  const q = focus || parseBibleRef(text || '');
+  bibleQ = q;
+  if (!q || !IX) { box.innerHTML = ''; return; }
+  const idx = scriptIndex(), chs = idx[q.b];
+  const total = [...chs.values()].reduce((n, a) => n + a.length, 0);
+  const nChap = BIBLE[q.b][2];
+  const head = `<div class="bible-head"><span class="bible-tag">Bible</span><b>${esc(refLabel(q).replace(/^Psalms (?=\d)/, 'Psalm '))}</b><span class="muted">${q.c ? '' : `${nChap} chapter${nChap > 1 ? 's' : ''} · cited ${total.toLocaleString()} times in Insight`}</span></div>`;
+  // chapter buttons (and verse buttons inside a chapter), each with how often Insight cites it
+  const chGrid = nChap > 1 ? `<div class="ch-grid">${Array.from({ length: nChap }, (_, i) => { const n = (chs.get(i + 1) || []).length; return `<button data-bc="${i + 1}"${n ? '' : ' disabled'} class="${q.c === i + 1 ? 'on' : ''}">${i + 1}<small>${n || ''}</small></button>`; }).join('')}</div>` : '';
+  let rows = [];
+  if (q.c) {
+    let refs = chs.get(q.c) || [];
+    const verseCounts = new Map();
+    for (const r of refs) if (r[3]) for (let v = r[3]; v <= Math.min(r[4], r[3] + 60); v++) verseCounts.set(v, (verseCounts.get(v) || 0) + 1);
+    const vmax = Math.max(0, ...verseCounts.keys());
+    var vGrid = vmax ? `<div class="ip-sec">Verses${q.v ? '' : ' cited'}</div><div class="ch-grid">${Array.from({ length: vmax }, (_, i) => { const n = verseCounts.get(i + 1) || 0; return `<button data-bv="${i + 1}"${n ? '' : ' disabled'} class="${q.v && i + 1 >= q.v && i + 1 <= q.v2 ? 'on' : ''}">${i + 1}<small>${n || ''}</small></button>`; }).join('')}</div>` : '';
+    if (q.v) refs = refs.filter(r => r[3] === 0 || (r[3] <= q.v2 && r[4] >= q.v));
+    rows = refs;
+  } else {
+    rows = [...chs.values()].flat();
+  }
+  // one line per entry: the entries citing it most first; the passage shown is its first citation
+  const by = new Map();
+  for (const r of rows) {
+    const g = r[0] + '.' + r[1];
+    if (!by.has(g)) by.set(g, { r, n: 0, whole: true });
+    const o = by.get(g); o.n++; if (r[3]) o.whole = false;
+    if (o.r[3] === 0 && r[3]) o.r = r;      // prefer a verse citation over a whole-chapter one for the passage
+  }
+  const list = [...by.values()].sort((x, y) => (x.whole - y.whole) || y.n - x.n || IX.entries[x.r[0]].title.localeCompare(IX.entries[y.r[0]].title));
+  const shown = list.slice(0, 60);
+  const rowHtml = ({ r, n, whole }) => {
+    const [ei, si, pi, , , at, len] = r;
+    const e = IX.entries[ei], s = e.subs[si], p = s.paras[pi];
+    const a0 = Math.max(0, at - 110), a1 = Math.min(p.t.length, at + len + 120);
+    const snip = (a0 ? '…' : '') + esc(p.t.slice(a0, at)) + '<mark>' + esc(p.t.slice(at, at + len)) + '</mark>' + esc(p.t.slice(at + len, a1)) + (a1 < p.t.length ? '…' : '');
+    return `<button class="list-row bible-row" data-cite="${ei}.${si}.${pi}.${at}.${len}"><span class="dot ${s.type}"></span><span class="grow"><span class="t">${esc(displayName(e))}${s.n ? ' ' + esc(s.n) : ''}${whole ? '<span class="badge">Whole chapter</span>' : ''}</span><span class="snip">${snip}</span></span><span class="meta">${n > 1 ? n + '× · ' : ''}${esc(e.vol)} p. ${esc(p.pg)}</span></button>`;
+  };
+  const what = q.v ? 'this verse' : q.c ? 'this chapter' : 'this book';
+  box.innerHTML = `<div class="bible-card">${head}${chGrid}${q.c ? vGrid : ''}
+    <div class="ip-sec">${list.length ? `${list.length.toLocaleString()} entr${list.length === 1 ? 'y cites' : 'ies cite'} ${what}` : `Insight doesn’t cite ${what}`}</div>
+    <div class="list">${shown.map(rowHtml).join('')}</div>
+    ${list.length > shown.length ? `<p class="hint bible-more">Showing the 60 entries that cite ${what} most. Pick a chapter${q.c ? ' or verse' : ''} to narrow it.</p>` : ''}</div>`;
+}
+$('bibleRes').addEventListener('click', ev => {
+  const b = ev.target.closest('button'); if (!b || !bibleQ) return;
+  if (b.dataset.bc) { const q = { b: bibleQ.b, c: +b.dataset.bc, v: null, v2: null }; $('q').value = refLabel(q); renderBible(null, q); return; }
+  if (b.dataset.bv) { const v = +b.dataset.bv; const q = { ...bibleQ, v, v2: v }; $('q').value = refLabel(q); renderBible(null, q); return; }
+  if (b.dataset.cite) {
+    const [ei, si, pi, at, len] = b.dataset.cite.split('.').map(Number);
+    openAtCitation(specKey([ei, si]), pi, at, len);
+  }
+});
+// tapping a reference chip in the Insight panel ("Ru 1:8, 9") searches that chapter and verse
+$('panelBody').addEventListener('click', ev => {
+  const r = ev.target.closest('.ref'); if (!r) return;
+  const q = parseBibleRef(r.textContent.replace(/[,;].*$/, '').trim());
+  if (!q) return;
+  $('q').value = refLabel(q); $('suggest').innerHTML = ''; $('pick').innerHTML = ''; $('searchErr').textContent = '';
+  show('vSearch'); renderBible(null, q);
+});
+// open an entry in a new tree, with the Insight panel at the cited paragraph and the reference marked
+function openAtCitation(key, pi, at, len) {
+  startTree(key);
+  setPanelHidden(false); openPanel();
+  setTimeout(() => {
+    const paras = $('panelBody').querySelectorAll('.ip-para');
+    const el = paras[pi]; if (!el) return;
+    const p = el.querySelector('p'), t = sub(resolve(key)).paras[pi].t;
+    p.innerHTML = esc(t.slice(0, at)) + '<mark class="cite-hit">' + esc(t.slice(at, at + len)) + '</mark>' + esc(t.slice(at + len));
+    el.classList.add('flash');
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, 700);
+}
 
 // ---------------------------------------------------------------- tree state
 // T.nodes[key] = { par, exp, off:{x,y}, rest:[...] }   (positions come from the layout)
@@ -530,7 +619,7 @@ const graph = createGraph($('graphCanvas'), {
   // a city branch shown on the map: its circles sit on their real locations
   geo: k => (GEO && !GEO.leaving ? GEO.pos.get(k) : null) || (FAM ? FAM.pos.get(k) : null) || null,
   mini: k => !!(GEO && !GEO.leaving && GEO.pos.has(k)),
-  hidden: k => !!(FAM && FAM.hidden.has(k)),
+  hidden: k => !!(FAM && (FAM.hidden.has(k) || !FAM.keep.has(k))),
   edgePath: k => (FAM && FAM.paths.get(k)) || null,
   underlay: (ctx, v) => { if (GEO && !GEO.leaving && (!T.nodes[GEO.hub] || T.nodes[GEO.hub].pending)) { GEO.leaving = true; GEO.t0 = v.now; graph.relayout([]); } if (GEO) { const done = drawGeoMap(ctx, geoPaths(), GEO, v); if (done && GEO.leaving) GEO = null; } },
   // when a search branch is selected, everything else steps back
@@ -601,7 +690,20 @@ const freshConnections = key => {
     if (k.startsWith('M|')) for (const r of T.nodes[k].rest || []) waiting.add(r);
     if (isCat(k)) for (const p of T.nodes[k].pending || []) waiting.add(p.target);
   }
-  return connections(key).filter(c => !nodeForName(c.k) && !T.nodes[keyForName(c.k)] && !waiting.has(keyForName(c.k)) && !waiting.has(resolveName(c.k, key).key));
+  const out = connections(key).filter(c => !nodeForName(c.k) && !T.nodes[keyForName(c.k)] && !waiting.has(keyForName(c.k)) && !waiting.has(resolveName(c.k, key).key));
+  // relatives on record (the built-in list, corrections, and what other entries say about this one)
+  // join too, even when this entry never names them: Solomon's article doesn't name his wife Naamah
+  if (key.startsWith('S|') && REF) {
+    const names = new Set(out.map(c => c.k));
+    for (const [c] of familyOf(key.slice(2))) {
+      const k = 'S|' + c;
+      if (T.nodes[k] || waiting.has(k) || !resolve(k)) continue;
+      const nm = keyName(k);
+      if (names.has(nm) && resolveName(nm, key).key === k) continue;
+      out.push({ k: nm, fixed: k, count: 1, type: 'person', score: 0 });
+    }
+  }
+  return out;
 };
 
 // nodes already in the tree that this node's entry mentions (or that mention it), excluding parent/children
@@ -623,7 +725,7 @@ function crossLinksOf(key) {
 function addConnections(key, list, ctx = key, quiet = false) {
   const keys = [], auto = {};
   for (const c of list) {
-    if (nodeForName(c.k)) continue;
+    if (c.fixed ? T.nodes[c.fixed] : nodeForName(c.k)) continue;
     const res = c.target ? { key: c.target } : resolveName(c.k, ctx);
     const nk = res.key;
     if (T.nodes[nk] || keys.includes(nk)) continue;
@@ -667,11 +769,12 @@ function replaceKey(oldK, newK) {
 // ---------------------------------------------------------------- selecting and branching
 function select(key, { keepCamera = false } = {}) {
   T.sel = key;
-  graph.select(key, crossLinksOf(key));
   const geoView = updateGeo(key);
   // in a family tree, tapping a relative grows the tree a generation further their way
   const grew = FAM && FAM.pos.has(key) && key !== FAM.person && !T.nodes[key].famExp && growFamily(key);
   const famView = updateFamily(key, !!grew);
+  // the dashed "also mentioned" lines would cut across the family tree, so it goes without them
+  graph.select(key, famView ? [] : crossLinksOf(key));
   if (!keepCamera && !geoView && !famView) setTimeout(() => graph.focus(key), 30);
   renderPanel(key);
   if (key.startsWith('G|')) return statusPicker(key);
@@ -690,11 +793,11 @@ function tap(key) {
 
 // Which category does a candidate fall in? Family is a person who is kin to this node.
 function categorize(key, c) {
-  const target = resolveName(c.k, key).key;
+  const target = c.fixed || resolveName(c.k, key).key;
   // use the entry it actually resolved to: "Moab" in Ruth is the land (Moab 2), not Lot's son
   const tr = resolve(target);
   let cat = tr ? sub(tr).type : c.type;
-  if (cat === 'person' && kinship(key, target)) cat = 'family';
+  if ((cat === 'person' && kinship(key, target)) || c.fixed) cat = 'family';
   return { ...c, target, cat };
 }
 // the same entry can be reached by two names ("Jesus" and "Jesus Christ"): keep it once
@@ -718,7 +821,7 @@ function branch(key, only = null) {
     if (!T.nodes[hub]) { T.nodes[hub] = { par: key, cat, exp: false }; born.push(hub); }
     const h = T.nodes[hub];
     if (only) { delete h.pending; added += addConnections(hub, items, key, true); h.exp = true; }
-    else if (!h.exp) h.pending = [...(h.pending || []), ...items.filter(i => !(h.pending || []).some(p => p.target === i.target))].map(({ k, target, cat, count, type, score }) => ({ k, target, cat, count, type, score }));
+    else if (!h.exp) h.pending = [...(h.pending || []), ...items.filter(i => !(h.pending || []).some(p => p.target === i.target))].map(({ k, target, cat, count, type, score, fixed }) => ({ k, target, cat, count, type, score, ...(fixed ? { fixed } : {}) }));
     else added += addConnections(hub, items, key, true);
   }
   T.nodes[key].exp = true;
@@ -726,7 +829,7 @@ function branch(key, only = null) {
   const newOnes = Object.keys(T.nodes).filter(k => T.nodes[k]._born);
   newOnes.forEach(k => delete T.nodes[k]._born);
   graph.relayout(born.concat(newOnes));
-  graph.select(key, crossLinksOf(key));
+  graph.select(key, FAM && FAM.keep.has(key) ? [] : crossLinksOf(key));
   setTimeout(() => graph.focus(key), 60);
   statusInfo(key, only ? `Added ${added} ${added === 1 ? 'entry' : 'entries'} in ${only.map(c => CAT[c].label).join(', ')}.`
     : `${cats} categor${cats === 1 ? 'y' : 'ies'} found. Tap a colored dot to open that category.`);
@@ -737,7 +840,7 @@ function branch(key, only = null) {
 function expandHub(hk) {
   const h = T.nodes[hk];
   const par = realParent(hk);
-  const items = (h.pending || []).filter(i => !T.nodes[i.target] && !nodeForName(i.k));
+  const items = (h.pending || []).filter(i => !T.nodes[i.target] && (i.fixed || !nodeForName(i.k)));
   delete h.pending;
   h.exp = true;
   let added = 0;
@@ -794,8 +897,8 @@ function tapMore(moreKey) {
   if (FAM && FAM.keep.has(parentKey)) { FAM = null; updateFamily(parentKey, true); }
   graph.relayout([...shown, ...(left.length ? [moreKey] : [])]);
   T.sel = parentKey;
-  graph.select(parentKey, crossLinksOf(parentKey));
-  setTimeout(() => graph.focus(parentKey), 60);
+  graph.select(parentKey, FAM && FAM.keep.has(parentKey) ? [] : crossLinksOf(parentKey));
+  if (!FAM) setTimeout(() => graph.focus(parentKey), 60);
   renderPanel(parentKey);
   statusInfo(parentKey, `Added ${shown.length} more.`);
   autosave();
@@ -840,7 +943,7 @@ function statusInfo(key, extra = '') {
       ${spanOf(key) ? `<button class="btn small map-act" data-act="timeline"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M3 18h18M6 18v-3M12 18v-6M18 18v-4M5 9h6M10 5h8"/></svg>Timeline</button>` : ''}
       ${glMatches(key).length ? `<button class="btn small map-act" data-act="map"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M12 21s-6-5.6-6-11a6 6 0 0 1 12 0c0 5.4-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/></svg>Map</button>` : ''}
       ${n?.auto && options(keyName(key)).length > 1 ? `<button class="btn small ghost" data-act="other">Different ${esc(displayName(entry(r)))}?</button>` : ''}
-      ${childrenOf(key).length ? `<button class="btn small ghost" data-act="close">Close branch</button>` : ''}
+      ${FAM && FAM.keep.has(key) ? `<button class="btn small" data-act="closefam">Close family tree</button>` : childrenOf(key).length ? `<button class="btn small ghost" data-act="close">Close branch</button>` : ''}
       ${n?.off ? `<button class="btn small ghost" data-act="unmove">Put back</button>` : ''}
       ${key !== T.root ? `<button class="btn small ghost" data-act="prune">Remove</button>` : ''}
     </div><p class="err" id="specErr"></p>` : '';
@@ -890,6 +993,7 @@ $('status').addEventListener('click', ev => {
   else if (b.dataset.act === 'openhub') expandHub(key);
   else if (b.dataset.act === 'geomap') { if (GEO_OFF.has(key)) GEO_OFF.delete(key); else GEO_OFF.add(key); updateGeo(key, true); statusHub(key); }
   else if (b.dataset.act === 'close') closeBranch(key);
+  else if (b.dataset.act === 'closefam' && FAM) { const { hub, person } = FAM; closeBranch(hub); select(person); }
   else if (b.dataset.act === 'prune') prune(key);
   else if (b.dataset.act === 'other') statusPicker(key, keyName(key));
   else if (b.dataset.act === 'unmove') { graph.resetOffsets(key); setTimeout(() => graph.focus(key), 60); statusInfo(key); }
@@ -1584,7 +1688,9 @@ function familyHubOf(key) {
   return null;
 }
 function updateFamily(key, force = false) {
-  const fh = key && familyHubOf(key);
+  let fh = key && familyHubOf(key);
+  // the tree stays up while its family branch is open: tapping the person or a relative keeps it
+  if (!fh && FAM && key && FAM.keep.has(key) && T.nodes[FAM.hub] && !T.nodes[FAM.hub].pending) fh = FAM.hub;
   const sig = fh ? Object.keys(T.nodes).filter(k => T.nodes[k].par === fh || T.nodes[T.nodes[k].par]?.par === fh).join(',') : '';
   if (!force && FAM && FAM.hub === fh && FAM.sig === sig) { if (key === fh) famCamera(); return !!fh; }
   const had = !!FAM;
@@ -1601,6 +1707,19 @@ function updateFamily(key, force = false) {
   }
   if (T.nodes['M|' + fh]) { const r = T.nodes['M|' + fh].rest; delete T.nodes['M|' + fh]; addConnections(fh, r.map(t => ({ k: t, target: t })), person, true); }
   for (const k in T.nodes) delete T.nodes[k]._born;
+  // a man's children stand under their mother when she's on record, so bring her in as his wife
+  const person0 = T.nodes[fh].par.replace(/^S\|/, '');
+  if (REF && genderOf(person0) !== 'f') {
+    const mine = familyOf(person0);
+    for (const k of Object.keys(T.nodes).filter(k => T.nodes[k].par === fh && k.startsWith('S|'))) {
+      if (!/^(son|daughter|child|firstborn son)$/.test(T.nodes[k].rel || kinship(T.nodes[fh].par, k) || '')) continue;
+      for (const [x, l] of familyOf(k.slice(2))) {
+        const mk = 'S|' + x;
+        if (l !== 'mother' || T.nodes[mk] || !resolve(mk)) continue;
+        T.nodes[mk] = { par: fh, exp: false, rel: /concubine/.test(mine.get(x) || '') ? 'concubine' : 'wife', fam: 'sp' };
+      }
+    }
+  }
   const members = Object.keys(T.nodes).filter(k => T.nodes[k].par === fh && !k.startsWith('M|'));
   if (!members.length) return false;
   const P = graph.worldPos(person) || { x: 0, y: 0 };
@@ -1749,11 +1868,14 @@ function updateFamily(key, force = false) {
         const sps = dir === 1 ? spousesOf(an) : [];
         const momOf = c => sps.find(s => isParentOf(s, c));
         const own = ks.filter(c => !momOf(c));
-        if (own.length) { units.push({ ks: own, x: pos.get(an).x, an }); for (const c of own) paths.set(c, { a: an, midY: (pos.get(an).y + y) / 2 }); }
+        if (own.length) { units.push({ ks: own, x: pos.get(an).x - (ks.some(c => momOf(c)) ? (own.length - 1) * GAP / 2 : 0), an }); for (const c of own) paths.set(c, { a: an, midY: (pos.get(an).y + y) / 2 }); }
+        // each mother's children get their own crossbar, a little lower, so two families never share one line
+        let wi = 0;
         for (const s of sps) {
           const kids = ks.filter(c => momOf(c) === s); if (!kids.length) continue;
+          wi++;
           units.push({ ks: kids, x: pos.get(s).x - GAP / 2, an });
-          for (const c of kids) paths.set(c, { a: s, dx: -GAP / 2, midY: (pos.get(an).y + y) / 2 });
+          for (const c of kids) paths.set(c, { a: s, dx: -GAP / 2, midY: (pos.get(an).y + y) / 2 + (own.length ? 18 * wi : 18 * (wi - 1)) });
         }
       }
       units.sort((p, q) => p.x - q.x);
@@ -1772,10 +1894,10 @@ function updateFamily(key, force = false) {
   }
   // the family branch point itself steps out of the way
   pos.set(fh, { x: P.x, y: P.y });
-  const hidden = new Set([fh]);
+  // only the person and their family stay in view; the rest of the tree comes back when the family branch closes
   const keep = new Set([fh, person]);
-  for (let p = T.nodes[person]?.par; p; p = T.nodes[p]?.par) keep.add(p);
   const st = [fh]; while (st.length) { const c = st.pop(); keep.add(c); for (const x in T.nodes) if (T.nodes[x].par === c) st.push(x); }
+  const hidden = new Set([fh, ...Object.keys(T.nodes).filter(k => !keep.has(k))]);
   const sig2 = Object.keys(T.nodes).filter(k => T.nodes[k].par === fh || T.nodes[T.nodes[k].par]?.par === fh).join(',');
   FAM = { hub: fh, person, pos, paths, hidden, keep, sig: sig2 };
   graph.relayout([]);
