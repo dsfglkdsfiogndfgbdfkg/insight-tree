@@ -1,4 +1,4 @@
-# Insight Research Tree · version 2.5
+# Insight Research Tree · version 2.6
 
 The home screen has two buttons: **New search**, and **Good Land maps**, which opens the atlas.
 
@@ -53,6 +53,8 @@ To load a newer printing later: **Settings → Load Insight PDFs**. You can repl
 - Dates for the main people come from a basic Bible chronology built into the app; everything else comes from the dates in your Insight PDFs.
 
 ## Searching by Bible book, chapter or verse
+
+**2.6:** a Bible match appears as one short line (“Ruth · Cited in 93 entries”) below the people, places and topics that match your search. Tap it to open the chapters, verses and citing entries; the ⌃ button folds it back. Pressing Search on a reference such as John 3:16, or tapping a reference in the Insight panel, opens it straight away.
 
 Type a Bible reference in **New search**: a book ("Ruth"), a chapter ("Genesis 22", "Ps 23") or a verse ("John 3:16", "1 Sam 17:4-7", "Jude 9"). Full names and common abbreviations both work. The app lists every Insight entry that cites it, with the passage and the reference highlighted, the entries citing it most first.
 

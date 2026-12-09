@@ -10,7 +10,7 @@ import { BIBLE, parseQuery as parseBibleRef, refLabel, buildScriptureIndex } fro
 import { coordOf, nk } from './goodland.js';
 import { GAZETTEER } from './gazetteer.js';
 
-const APP_VERSION = '2.5';
+const APP_VERSION = '2.6';
 const BRANCH_LIMIT = 16;   // ask to focus when an entry has more new connections than this
 const HUB_BATCH = 12;      // entries shown on a category branch before "+N more"
 const BATCH = 30;          // connections shown per batch ("+N more" for the rest)
@@ -264,7 +264,7 @@ function optionRows(list, attr, likely = new Map()) {
 }
 $('q').addEventListener('input', () => {
   $('searchErr').textContent = ''; $('pick').innerHTML = '';
-  renderBible($('q').value);
+  renderBible($('q').value, null, false);
   const list = suggestions($('q').value);
   $('suggest').innerHTML = list.map(n => { const o = allOptions(n); const e = entry(o[0]); return `<button class="list-row" data-name="${esc(n)}"><span class="dot ${nameType(n)}"></span><span class="grow"><span class="t">${esc(displayName(e))}</span>${o.length > 1 ? `<span class="s">${o.length} entries</span>` : `<span class="s">${esc(sub(o[0]).desc)}</span>`}</span></button>`; }).join('');
 });
@@ -275,7 +275,7 @@ $('searchForm').addEventListener('submit', ev => {
   if (!v) { $('searchErr').textContent = 'Enter a name first'; return; }
   const k = nameKey(v);
   if (IX.byName.has(k)) return chooseName(k);
-  if (parseBibleRef(v)) { renderBible(v); return; }    // a Bible reference: its results are already listed
+  if (parseBibleRef(v) && !suggestions(v).some(n => nameKey(n) === k)) { renderBible(v, null, true); return; }    // a Bible reference: its results are already listed
   const s = suggestions(v);
   if (s.length) return chooseName(s[0]);
   $('searchErr').textContent = `No entry named “${v}”. Check the spelling or try another name.`;
@@ -297,11 +297,12 @@ function scriptIndex() {
   if (SCRIPT_FOR !== IX) { SCRIPT_FOR = IX; SCRIPT = IX ? buildScriptureIndex(IX.entries) : null; }
   return SCRIPT;
 }
-let bibleQ = null;
-function renderBible(text, focus = null) {
+let bibleQ = null, bibleOpen = false;
+// the Bible result is one closed line under the entry suggestions until you open it
+function renderBible(text, focus = null, open = bibleOpen) {
   const box = $('bibleRes');
   const q = focus || parseBibleRef(text || '');
-  bibleQ = q;
+  bibleQ = q; bibleOpen = !!(q && open);
   if (!q || !IX) { box.innerHTML = ''; return; }
   const idx = scriptIndex(), chs = idx[q.b];
   const total = [...chs.values()].reduce((n, a) => n + a.length, 0);
@@ -313,7 +314,9 @@ function renderBible(text, focus = null) {
   if (q.c) {
     let refs = chs.get(q.c) || [];
     const verseCounts = new Map();
-    for (const r of refs) if (r[3]) for (let v = r[3]; v <= Math.min(r[4], r[3] + 60); v++) verseCounts.set(v, (verseCounts.get(v) || 0) + 1);
+    // a range running into the next chapter ("2:19–3:18") counts only up to the last verse cited in this one
+    const lastV = Math.max(0, ...refs.filter(r => r[3]).map(r => r[4] < 999 ? r[4] : r[3]));
+    for (const r of refs) if (r[3]) for (let v = r[3]; v <= Math.min(r[4], lastV, r[3] + 60); v++) verseCounts.set(v, (verseCounts.get(v) || 0) + 1);
     const vmax = Math.max(0, ...verseCounts.keys());
     var vGrid = vmax ? `<div class="ip-sec">Verses${q.v ? '' : ' cited'}</div><div class="ch-grid">${Array.from({ length: vmax }, (_, i) => { const n = verseCounts.get(i + 1) || 0; return `<button data-bv="${i + 1}"${n ? '' : ' disabled'} class="${q.v && i + 1 >= q.v && i + 1 <= q.v2 ? 'on' : ''}">${i + 1}<small>${n || ''}</small></button>`; }).join('')}</div>` : '';
     if (q.v) refs = refs.filter(r => r[3] === 0 || (r[3] <= q.v2 && r[4] >= q.v));
@@ -339,15 +342,22 @@ function renderBible(text, focus = null) {
     return `<button class="list-row bible-row" data-cite="${ei}.${si}.${pi}.${at}.${len}"><span class="dot ${s.type}"></span><span class="grow"><span class="t">${esc(displayName(e))}${s.n ? ' ' + esc(s.n) : ''}${whole ? '<span class="badge">Whole chapter</span>' : ''}</span><span class="snip">${snip}</span></span><span class="meta">${n > 1 ? n + '× · ' : ''}${esc(e.vol)} p. ${esc(p.pg)}</span></button>`;
   };
   const what = q.v ? 'this verse' : q.c ? 'this chapter' : 'this book';
-  box.innerHTML = `<div class="bible-card">${head}${chGrid}${q.c ? vGrid : ''}
+  const label = esc(refLabel(q).replace(/^Psalms (?=\d)/, 'Psalm '));
+  if (!bibleOpen) {
+    box.innerHTML = `<button class="list-row bible-closed" data-bopen="1"><span class="bible-tag">Bible</span><span class="grow"><span class="t">${label}</span><span class="s">${list.length ? `Cited in ${list.length.toLocaleString()} entr${list.length === 1 ? 'y' : 'ies'}${q.c ? '' : ` · ${nChap} chapter${nChap > 1 ? 's' : ''}`}` : `Insight doesn’t cite ${what}`}</span></span><span class="chev" aria-hidden="true">›</span></button>`;
+    return;
+  }
+  box.innerHTML = `<div class="bible-card"><button class="bible-fold" data-bclose="1" aria-label="Close Bible results">⌃</button>${head}${chGrid}${q.c ? vGrid : ''}
     <div class="ip-sec">${list.length ? `${list.length.toLocaleString()} entr${list.length === 1 ? 'y cites' : 'ies cite'} ${what}` : `Insight doesn’t cite ${what}`}</div>
     <div class="list">${shown.map(rowHtml).join('')}</div>
     ${list.length > shown.length ? `<p class="hint bible-more">Showing the 60 entries that cite ${what} most. Pick a chapter${q.c ? ' or verse' : ''} to narrow it.</p>` : ''}</div>`;
 }
 $('bibleRes').addEventListener('click', ev => {
   const b = ev.target.closest('button'); if (!b || !bibleQ) return;
-  if (b.dataset.bc) { const q = { b: bibleQ.b, c: +b.dataset.bc, v: null, v2: null }; $('q').value = refLabel(q); renderBible(null, q); return; }
-  if (b.dataset.bv) { const v = +b.dataset.bv; const q = { ...bibleQ, v, v2: v }; $('q').value = refLabel(q); renderBible(null, q); return; }
+  if (b.dataset.bopen) { renderBible(null, bibleQ, true); return; }
+  if (b.dataset.bclose) { renderBible(null, bibleQ, false); return; }
+  if (b.dataset.bc) { const q = { b: bibleQ.b, c: +b.dataset.bc, v: null, v2: null }; $('q').value = refLabel(q); $('suggest').innerHTML = ''; renderBible(null, q, true); return; }
+  if (b.dataset.bv) { const v = +b.dataset.bv; const q = { ...bibleQ, v, v2: v }; $('q').value = refLabel(q); $('suggest').innerHTML = ''; renderBible(null, q, true); return; }
   if (b.dataset.cite) {
     const [ei, si, pi, at, len] = b.dataset.cite.split('.').map(Number);
     openAtCitation(specKey([ei, si]), pi, at, len);
@@ -359,7 +369,7 @@ $('panelBody').addEventListener('click', ev => {
   const q = parseBibleRef(r.textContent.replace(/[,;].*$/, '').trim());
   if (!q) return;
   $('q').value = refLabel(q); $('suggest').innerHTML = ''; $('pick').innerHTML = ''; $('searchErr').textContent = '';
-  show('vSearch'); renderBible(null, q);
+  show('vSearch'); renderBible(null, q, true);
 });
 // open an entry in a new tree, with the Insight panel at the cited paragraph and the reference marked
 function openAtCitation(key, pi, at, len) {
