@@ -1,4 +1,4 @@
-# Insight Research Tree · version 2.6
+# Insight Research Tree · version 2.6.2
 
 The home screen has two buttons: **New search**, and **Good Land maps**, which opens the atlas.
 
@@ -106,6 +106,10 @@ Every entry in the built-in list was checked against its Insight text:
 - **Categories:** about 600 entries moved. Examples: abstract topics that had been filed as things (Death, Soul, Fast), body parts and diseases, Bible books, false gods (Dagon, Molech, Baal), places filed as people (Mary Magdalene was listed as a place), and Jerusalem's gates and towers, which are now places.
 - **Sub-branches:** every entry now has a fixed sub-branch. New ones: People › God, Christ & angels and Patriarchs & early families; Things › Nature, land & sky and Body & health; Teachings & topics › God, Christ & angels, Prophecy & the Kingdom, and Bible books & writing; Peoples › Israelite families & clans and Home towns & designations.
 - **Family links:** each link was tested for wording in the text that supports it. Wrong pairings were removed or fixed, for example the Herod family, Hezron, Micah's son Abdon, Uriel's daughter Maacah, and grandchildren that had been listed as children. Links to anything that isn't a person (a tribe or a land) were removed.
+
+## Updates
+
+Settings › **Check for updates** compares your version with the one on GitHub and switches to the newer one. If the app ever seems stuck on an old version, **Reload app files** downloads it again; your imported books, trees and corrections are kept.
 
 ## Good to know
 

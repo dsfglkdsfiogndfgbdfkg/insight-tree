@@ -10,7 +10,7 @@ import { BIBLE, parseQuery as parseBibleRef, refLabel, buildScriptureIndex } fro
 import { coordOf, nk } from './goodland.js';
 import { GAZETTEER } from './gazetteer.js';
 
-const APP_VERSION = '2.6';
+const APP_VERSION = '2.6.2';
 const BRANCH_LIMIT = 16;   // ask to focus when an entry has more new connections than this
 const HUB_BATCH = 12;      // entries shown on a category branch before "+N more"
 const BATCH = 30;          // connections shown per batch ("+N more" for the rest)
@@ -1398,6 +1398,38 @@ $('fileTrees').onchange = async ev => {
   } catch { toast('That file isn’t an Insight Tree (.itree) export'); }
 };
 
+// ---------------------------------------------------------------- updates
+// Settings › Check for updates: ask GitHub which version is posted, and switch to it if it's newer
+async function checkForUpdate() {
+  const msg = $('updateMsg'), btn = $('btnUpdate');
+  msg.textContent = 'Checking…'; btn.disabled = true;
+  try {
+    const txt = await (await fetch('sw.js?check=' + Date.now(), { cache: 'no-store' })).text();
+    const posted = (txt.match(/insight-tree-v([\d.]+)'/) || [])[1];
+    if (!posted) throw new Error('no version');
+    if (posted === APP_VERSION) { msg.textContent = `You have the latest version (${APP_VERSION}).`; return; }
+    msg.textContent = `Version ${posted} is available. Downloading…`;
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (!reg) { location.reload(); return; }
+    await reg.update();
+    // the app reloads by itself once the new version takes over; if it hasn't after a while, reload anyway
+    setTimeout(() => location.reload(), 8000);
+  } catch {
+    msg.textContent = navigator.onLine === false ? 'You’re offline. Connect to the internet and try again.' : 'Couldn’t reach the site. Try again in a minute.';
+  } finally { btn.disabled = false; }
+}
+// Settings › Reload app files: throw away the app's offline copy (not your books, trees or corrections) and start fresh
+async function reloadAppFiles() {
+  $('updateMsg').textContent = 'Reloading…';
+  try {
+    for (const k of await caches.keys()) if (k.startsWith('insight-tree-')) await caches.delete(k);
+    for (const r of await (navigator.serviceWorker?.getRegistrations() || [])) await r.unregister();
+  } catch {}
+  location.replace(location.pathname + '?fresh=' + Date.now());
+}
+$('btnUpdate').onclick = checkForUpdate;
+$('btnRefresh').onclick = reloadAppFiles;
+
 // ---------------------------------------------------------------- source import
 function sourceStamp() { return SRC ? SRC.vols.map(v => `${v.vol} ${v.printing}`).join(', ') : ''; }
 function renderSource() {
@@ -2380,6 +2412,17 @@ $('btnMaps').onclick = () => {
   const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     if (local) navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {});
-    else navigator.serviceWorker.register('sw.js').catch(() => {});
+    else {
+      // look for a new version every time the app opens or comes back to the front (iPhone home-screen apps
+      // often resume instead of restarting), and switch to it as soon as it's ready
+      const had = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+        const check = () => reg.update().catch(() => {});
+        check();
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+      }).catch(() => {});
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloaded) { reloaded = true; location.reload(); } });
+    }
   }
 })();
